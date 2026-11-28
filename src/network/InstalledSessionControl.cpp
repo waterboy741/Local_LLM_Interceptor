@@ -249,7 +249,9 @@ bool InstalledSessionControlCore::clockNow(int64_t *nowMs) const {
         return false;
     try {
         const int64_t value = clockMs_();
-        if (value < 0)
+        // 0 is not a usable heartbeat clock: a clock source returning it cannot prove liveness,
+        // and accepting it would let the watchdog fire on every tick.
+        if (value <= 0)
             return false;
         *nowMs = value;
         return true;
@@ -314,8 +316,13 @@ XpcSessionControlReply InstalledSessionControlCore::startSession(const XpcContro
     if (!backend_.startOwnedOperations(tuple, &startError))
         return reject(startFailedReason(startError));
     int64_t nowMs = 0;
-    if (!clockNow(&nowMs))
-        nowMs = 0;
+    if (!clockNow(&nowMs)) {
+        // No liveness clock: never stamp a fake heartbeat; owned state must not keep running
+        // behind a rejected Start (same fail-path rollback as the credential failure below).
+        bool cleaned = false;
+        (void)backend_.stopOwnedOperations(&cleaned, nullptr);
+        return reject("clock_unavailable");
+    }
     lastHeartbeatMs_ = nowMs;
 
     // One-time session identity + capability: SecRandom-backed, delivered only here. A failure
@@ -377,6 +384,11 @@ InstalledSessionControlCore::dispatchSessionCommand(const XpcControlRequest &req
             return reject("heartbeat_rejected");
         lastHeartbeatMs_ = nowMs;
         backend_.heartbeatOwnedOperations();
+        if (!backend_.ownedOperationsHealthy()) {
+            // Escalate instead of heartbeating "active" while interception silently stopped;
+            // the GUI treats this rejection as unhealthy and stops its side.
+            return reject("heartbeat_rejected");
+        }
         reply.ok = true;
         reply.sessionId = sessionId_;
         return reply;
@@ -399,8 +411,16 @@ bool InstalledSessionControlCore::watchdogTick() {
     if (state_ != xpcSessionControlStateActive)
         return true;
     int64_t nowMs = 0;
-    if (!clockNow(&nowMs))
+    if (!clockNow(&nowMs)) {
+        // Fail-closed: an unusable heartbeat clock cannot prove liveness, so stop the session
+        // truthfully rather than silently claiming a stop that never ran.
+        bool cleaned = false;
+        (void)backend_.stopOwnedOperations(&cleaned, nullptr);
+        state_ = cleaned ? xpcSessionControlStateStopped : xpcSessionControlStateCleanupPending;
+        if (cleaned)
+            wipe(capability_);
         return false;
+    }
     if (nowMs - lastHeartbeatMs_ < watchdogTimeoutMs)
         return true;
     bool cleaned = false;

@@ -184,6 +184,9 @@ class InstalledScopedOperations final : public InstalledSessionControlBackend {
                                    const std::vector<unsigned char> &secret) override;
     bool startOwnedOperations(const InstalledSessionTuple &tuple, std::string *error) override;
     void heartbeatOwnedOperations() override; // refresh is timer-driven; heartbeats hold only.
+    // Escalation seam: false once the refresh loop failed an uncertain redirect (the corrective
+    // frames were already sent); the core then rejects the next heartbeat truthfully.
+    bool ownedOperationsHealthy() override;
     bool stopOwnedOperations(bool *cleaned, std::string *error) override;
 
   private:

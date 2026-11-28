@@ -198,6 +198,16 @@ std::string neighborMacOnInterface(const std::string &arpOutput, const std::stri
 
 // Mirrors the reviewed enable-token parse: exactly one Token line carrying the decimal token,
 // no other non-empty content, zero rejected.
+// Strict bounded decimal for journal restore records: digits only, small, no atoi guesswork —
+// an unparsable record stays recovery_pending instead of being coerced to 0.
+bool parseBoundedDecimal(const std::string &digits, int *value) {
+    if (digits.empty() || digits.size() > 9 ||
+        digits.find_first_not_of("0123456789") != std::string::npos)
+        return false;
+    *value = std::atoi(digits.c_str());
+    return true;
+}
+
 bool parseEnableToken(const std::string &output, unsigned long long *token) {
     std::size_t position = 0;
     bool seen = false;
@@ -766,7 +776,11 @@ InstalledScopedOperations::InstalledScopedOperations(InstalledScopedCommandIo &c
       }) {
     queue_ =
         dispatch_queue_create("org.local-llm-interceptor.scoped-operations", DISPATCH_QUEUE_SERIAL);
-    journal_.open(trustedDirectoryFd);
+    if (!journal_.open(trustedDirectoryFd)) {
+        // Surface the durable-state failure at construction so a later `journal_unavailable`
+        // reject is diagnosable instead of mysterious: the journal could not even be opened.
+        os_log_error(OS_LOG_DEFAULT, "llm_interceptor.scoped-journal %{public}s", "open_failed");
+    }
     if (refreshIntervalMs_ < minimumRefreshIntervalMs ||
         refreshIntervalMs_ > maximumRefreshIntervalMs)
         refreshIntervalMs_ = defaultRefreshIntervalMs;
@@ -812,6 +826,8 @@ void InstalledScopedOperations::heartbeatOwnedOperations() {
     // The bounded refresh loop is timer-driven on the backend queue; a GUI heartbeat holds the
     // core watchdog but does not need to touch owned state.
 }
+
+bool InstalledScopedOperations::ownedOperationsHealthy() { return !refreshUnhealthy_; }
 
 bool InstalledScopedOperations::stopOwnedOperations(bool *cleaned, std::string *error) {
     if (error)
@@ -1068,14 +1084,12 @@ bool InstalledScopedOperations::reconcileJournalOnQueue(std::string *error) {
             continue;
         }
         if (std::string value = prefixMatch("forwarding-restore "); !value.empty()) {
-            previousForwarding = std::atoi(value.c_str());
-            if (previousForwarding < 0)
+            if (!parseBoundedDecimal(value, &previousForwarding))
                 return recoverFailure();
             continue;
         }
         if (std::string value = prefixMatch("redirects-restore "); !value.empty()) {
-            previousSendRedirects = std::atoi(value.c_str());
-            if (previousSendRedirects < 0)
+            if (!parseBoundedDecimal(value, &previousSendRedirects))
                 return recoverFailure();
             continue;
         }
@@ -1114,15 +1128,18 @@ void InstalledScopedOperations::stopOnQueue(bool *cleaned, std::string *error) {
     stopRefreshTimer();
     bool ok = true;
 
-    // 1: cease ARP and restore the pairwise mappings (best effort; an uncertain send keeps the
-    // obligation and is surfaced, never guessed).
+    // 1: cease ARP and restore the pairwise mappings. Only a VERIFIED restoration send drops
+    // the in-memory obligation (frames retained and BPF kept open so a Stop retry re-drives the
+    // restoration for real); a failed send keeps arpActive_ so the retry cannot silently skip
+    // it and report the PF side clean while the client neighbor stays redirected.
     if (arpActive_) {
-        if (!sendRestorationFrames()) {
+        if (sendRestorationFrames()) {
+            arp_.close();
+            arpActive_ = false;
+        } else {
             ok = false;
             fail(error, "neighbor_restoration_uncertain");
         }
-        arp_.close();
-        arpActive_ = false;
     }
 
     // 2: remove the owned anchor and verify it empty (both listings, exit 0, empty only).

@@ -179,13 +179,17 @@ bool PfctlPosixSpawnEnableTokenVerifier::parseActiveToken(const QByteArray &outp
 
 bool PfctlPosixSpawnEnableTokenVerifier::parseEmptyReferenceTable(const QByteArray &output) {
     // Absent requires a recognized, fully empty reference table; any unrecognized nonempty line
-    // keeps the state Unknown so the cleanup obligation is never cleared on hope.
+    // keeps the state Unknown so the cleanup obligation is never cleared on hope. The bounded
+    // ALTQ status preamble this build prefixes to every pfctl invocation is tolerated, matching
+    // the installed classifier.
     bool recognized = false;
     for (const auto &rawLine : output.split('\n')) {
         const auto line = QByteArray(rawLine).trimmed();
         if (line.isEmpty())
             continue;
         const auto lower = QByteArray(line).toLower();
+        if (lower == "no altq support in kernel" || lower == "altq related functions disabled")
+            continue;
         if (lower == "no references" || lower == "references: 0" || lower == "refs: 0") {
             recognized = true;
             continue;

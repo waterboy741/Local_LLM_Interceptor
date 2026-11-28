@@ -288,6 +288,9 @@ bool PosixSpawnChildProcess::waitForReadable(int timeoutMs) {
             (void)pollChild();
             if (reaped_)
                 return false;
+            // A closed stream keeps signaling POLLHUP immediately; without a yield this loop
+            // would tight-spin on it until the deadline (same discipline as waitForFinished).
+            ::usleep(1000);
         }
     }
 }

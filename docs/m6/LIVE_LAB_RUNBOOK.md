@@ -23,6 +23,8 @@ Expectation: on-demand launch pulls no visible output; the GUI's **Check helper 
 
 ## PF attachment references (required)
 
+PF must be ENABLED before Start: the attachment-reference check and every owned pfctl query run against enabled PF, and the session enable-token capture expects pf to transition from its current state cleanly. The operator pre-enable step is exactly the reference merge plus `sudo /sbin/pfctl -E -f /etc/pf.conf` (or the documented staged equivalent); a disabled PF rejects Start fail-closed rather than guessing.
+
 Transparent interception requires the `llm_interceptor/*` references in the **main** ruleset. Without them, redirected traffic is IP-forwarded and never reaches the interceptor — Start now verifies both attachment declarations and rejects with `attachment_references_missing` (or `_uncertain` on an unreadable listing) before any mutation. (see [SCOPED_OPERATION_INTEGRATION.md](SCOPED_OPERATION_INTEGRATION.md))
 
 ```sh

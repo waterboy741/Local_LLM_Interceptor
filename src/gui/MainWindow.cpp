@@ -1254,6 +1254,15 @@ void MainWindow::handleStopReply(const XpcSessionControlClientResult &result) {
         transparentSessionStop_->setEnabled(true);
         return;
     }
+    if (!result.ok && result.reason == QStringLiteral("session_binding_mismatch")) {
+        // The session was NOT stopped; show a distinct not-stopped state instead of "stopped".
+        transparentSessionStatus_->setText(
+            QStringLiteral("The helper rejected this Stop as not bound to the active session "
+                           "(session_binding_mismatch). The session is still running on the "
+                           "helper; check the helper status before retrying."));
+        transparentSessionStop_->setEnabled(true); // Stop retries stay available.
+        return;
+    }
     const QString stateText = result.ok ? QString("stopped cleanly (state %1).").arg(result.state)
                                         : QString("stopped with reason %1.").arg(result.reason);
     transparentSessionStatus_->setText("Transparent session " + stateText);

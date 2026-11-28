@@ -46,6 +46,11 @@ class InstalledSessionControlBackend {
     // Begin the scoped owned operations for a verified session (PF/ARP in the real backend).
     virtual bool startOwnedOperations(const InstalledSessionTuple &tuple, std::string *error) = 0;
     virtual void heartbeatOwnedOperations() = 0;
+    // Owned-operations health for heartbeat escalation: false means interception is not
+    // verifiably running anymore (e.g. the ARP refresh loop failed) and the core must reject
+    // the next heartbeat truthfully instead of holding the session "active" silently. Default
+    // healthy so existing backends and fakes are unaffected.
+    virtual bool ownedOperationsHealthy() { return true; }
     // Stops owned operations; reports cleaned=true only when every owned resource was
     // verifiably released. An uncertain result keeps the cleanup obligation.
     virtual bool stopOwnedOperations(bool *cleaned, std::string *error) = 0;
@@ -54,8 +59,9 @@ class InstalledSessionControlBackend {
 // Qt-free decision core mirrored from the HelperLifecycleRuntime contract semantics: phases,
 // fresh-verification-before-mutation, one-time capability delivery (SecRandom), replay and
 // one-session-per-process rules, Stop retry while cleanup is pending, and the bounded,
-// non-sensitive reason vocabulary. Single-threaded: the installed service drives it from one
-// dispatch queue; the watchdog is a caller-invoked tick using the injected monotonic clock.
+// non-sensitive reason vocabulary. Single-threaded: the installed service drives BOTH message
+// handling and the watchdog tick from one serial queue (the listener's queue); the watchdog is
+// a caller-invoked tick using the injected monotonic clock.
 class InstalledSessionControlCore final {
   public:
     static constexpr int64_t watchdogTimeoutMs = 5000;

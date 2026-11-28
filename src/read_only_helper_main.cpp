@@ -99,10 +99,12 @@ int main(int argc, char *argv[]) {
         return fail(7, error.c_str());
 
     // Owner-loop watchdog: heartbeats must keep arriving or the session is stopped with its
-    // cleanup obligation retained.
-    dispatch_source_t watchdog = dispatch_source_create(
-        DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-        dispatch_queue_create("org.local-llm-interceptor.session-watchdog", DISPATCH_QUEUE_SERIAL));
+    // cleanup obligation retained. The timer targets the LISTENER's serial queue, not a private
+    // one, so the core's shared state is only ever touched from a single queue: a tick that
+    // lands during an in-flight Start simply runs after it (state still `ready` -> no-op) and a
+    // stale-heartbeat stop can never be missed.
+    dispatch_source_t watchdog =
+        dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, listener.queue());
     dispatch_source_set_timer(watchdog, dispatch_time(DISPATCH_TIME_NOW, watchdogTickNanoseconds),
                               watchdogTickNanoseconds, watchdogTickNanoseconds / 2);
     dispatch_source_set_event_handler(watchdog, ^{

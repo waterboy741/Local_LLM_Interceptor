@@ -53,6 +53,9 @@ class XpcReadOnlyServiceListener final {
     bool start(std::string *error = nullptr);
     void stop();
     bool isRunning() const;
+    // Serial queue that drives every message callback. The owner targets the session watchdog
+    // timer at this same queue so the core is never touched from two queues concurrently.
+    dispatch_queue_t queue() const { return queue_; }
 
   private:
     friend class M6XpcReadOnlyServiceListenerTestAccess;

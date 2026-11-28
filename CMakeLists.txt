@@ -73,7 +73,8 @@ add_library(interceptor_proxy src/proxy/MacNeighborIdentityVerifier.cpp src/prox
 target_link_libraries(interceptor_proxy PUBLIC interceptor_core interceptor_network Qt6::Network Qt6::HttpServer PRIVATE "${SECURITY_FRAMEWORK}")
 add_library(interceptor_inspection src/inspection/InspectionArchive.cpp src/inspection/InspectionArchive.hpp)
 target_link_libraries(interceptor_inspection PUBLIC interceptor_proxy Qt6::Core)
-add_library(interceptor_gui src/gui/MainWindow.cpp src/gui/MainWindow.hpp)
+add_library(interceptor_gui src/gui/JsonTreeViewWidget.cpp src/gui/JsonTreeViewWidget.hpp
+                      src/gui/MainWindow.cpp src/gui/MainWindow.hpp)
 target_link_libraries(interceptor_gui PUBLIC interceptor_core interceptor_proxy interceptor_inspection Qt6::Widgets Qt6::Network Qt6::Concurrent)
 foreach(target interceptor_core interceptor_network interceptor_proxy interceptor_inspection interceptor_gui)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)

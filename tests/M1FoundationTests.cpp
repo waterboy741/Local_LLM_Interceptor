@@ -2,6 +2,7 @@
 #include "core/BoundedHistory.hpp"
 #include "core/SessionConfig.hpp"
 #include "gui/MainWindow.hpp"
+#include "network/HelperIdentity.hpp"
 #include "session/SessionController.hpp"
 
 #include <QCheckBox>
@@ -22,6 +23,8 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTextEdit>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 #include <QtTest>
 
 #include <memory>
@@ -145,45 +148,6 @@ class M1FoundationTests : public QObject {
         QVERIFY(controller.config()->interfaceName.isEmpty());
         config.explicitProxy = false;
         QVERIFY(!config.validate().isEmpty());
-    }
-
-    void removedLocalAndTransparentControlsLeaveRemoteObserveAndModifyUi() {
-        SessionController controller;
-        MainWindow window(&controller);
-        auto *interfaces = window.findChild<QComboBox *>("interfaceInput");
-        auto *client = window.findChild<QLineEdit *>("clientIpInput");
-        auto *server = window.findChild<QLineEdit *>("serverIpInput");
-        auto *listenPort = window.findChild<QSpinBox *>("localListenPortInput");
-        auto *prepare = window.findChild<QPushButton *>("prepareButton");
-        auto *start = window.findChild<QPushButton *>("startObserveButton");
-        auto *requests = window.findChild<QListWidget *>("observedRequests");
-        auto *mode = window.findChild<QComboBox *>("interceptionModeInput");
-        auto *tabs = window.findChild<QTabWidget *>();
-        QVERIFY(interfaces && client && server && listenPort && prepare && start && requests &&
-                mode && tabs);
-        QVERIFY(!window.findChild<QCheckBox *>("localDeviceInput"));
-        QVERIFY(!window.findChild<QPushButton *>("startTransparentDemoButton"));
-        QVERIFY(!window.findChild<QPushButton *>("stopTransparentDemoButton"));
-        QVERIFY(!window.findChild<QLineEdit *>("transparentDemoStatus"));
-        QCOMPARE(tabs->tabText(1), QString("Requests"));
-        QCOMPARE(tabs->tabText(2), QString("Modify settings"));
-        QVERIFY(!start->isEnabled());
-        QVERIFY(client->isEnabled());
-        QCOMPARE(listenPort->value(), 11434);
-        if (interfaces->count() == 0)
-            QSKIP("No network interface available to prepare remote Observe.");
-        interfaces->setCurrentIndex(0);
-        client->setText("192.0.2.10");
-        server->setText("198.51.100.30");
-        prepare->click();
-        QCOMPARE(controller.state(), SessionController::State::Ready);
-        QVERIFY(start->isEnabled());
-        QVERIFY(controller.config().has_value());
-        QVERIFY(controller.config()->explicitProxy);
-        QCOMPARE(controller.config()->clientIp, QString("192.0.2.10"));
-        QCOMPARE(controller.config()->serverIp, QString("198.51.100.30"));
-        QCOMPARE(controller.config()->interfaceName, interfaces->currentData().toString());
-        controller.stop();
     }
 
     void localClientCanUseRemoteUpstreamOnTheSamePort() {
@@ -462,77 +426,6 @@ class M1FoundationTests : public QObject {
         QVERIFY(details->toPlainText().isEmpty());
     }
 
-    void loopbackObserveStartsFromGuiAndRelaysLocalChat() {
-        if (!loopbackAvailable())
-            QSKIP("Loopback sockets are unavailable in this test environment.");
-        MockOllama mock;
-        SessionController controller;
-        MainWindow window(&controller);
-        auto *interfaces = window.findChild<QComboBox *>("interfaceInput");
-        auto *clientInput = window.findChild<QLineEdit *>("clientIpInput");
-        auto *serverInput = window.findChild<QLineEdit *>("serverIpInput");
-        auto *serverPort = window.findChild<QSpinBox *>("serverPortInput");
-        auto *listenPort = window.findChild<QSpinBox *>("localListenPortInput");
-        auto *prepare = window.findChild<QPushButton *>("prepareButton");
-        auto *start = window.findChild<QPushButton *>("startObserveButton");
-        auto *status = window.findChild<QLabel *>("sessionStatus");
-        auto *requests = window.findChild<QListWidget *>("observedRequests");
-        QVERIFY(interfaces && clientInput && serverInput && serverPort && listenPort && prepare &&
-                start && status && requests);
-
-        const auto loopback = QNetworkInterface::interfaceFromName("lo0");
-        if (!loopback.isValid())
-            QSKIP("The macOS lo0 interface is unavailable.");
-        const int loopbackRow = interfaces->findData(loopback.name());
-        QVERIFY(loopbackRow >= 0);
-        interfaces->setCurrentIndex(loopbackRow);
-        clientInput->setText("127.0.0.1");
-        serverInput->setText("127.0.0.1");
-        serverPort->setValue(mock.serverPort());
-        listenPort->setValue(0);
-        prepare->click();
-        QCOMPARE(controller.state(), SessionController::State::Ready);
-        QVERIFY(controller.config().has_value());
-        QVERIFY(controller.config()->explicitProxy);
-        QCOMPARE(controller.config()->clientIp, QString("127.0.0.1"));
-        QCOMPARE(controller.config()->serverIp, QString("127.0.0.1"));
-        QVERIFY(controller.config()->interfaceName.isEmpty());
-        QVERIFY(start->isEnabled());
-        start->click();
-
-        const auto endpoint =
-            QRegularExpression(R"(http://127\.0\.0\.1:(\d+))").match(status->text());
-        QVERIFY2(endpoint.hasMatch(), qPrintable(status->text()));
-        const auto proxyPort = endpoint.captured(1).toUShort();
-        QVERIFY(proxyPort != 0 && proxyPort != mock.serverPort());
-        QVERIFY(!start->isEnabled());
-
-        QTcpSocket client;
-        client.connectToHost(QHostAddress::LocalHost, proxyPort);
-        QTRY_COMPARE(client.state(), QAbstractSocket::ConnectedState);
-        const QByteArray body =
-            "{\"model\":\"fixture\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
-        client.write("POST /v1/chat/completions HTTP/1.1\r\nHost: example\r\n"
-                     "Content-Type: application/json\r\nContent-Length: " +
-                     QByteArray::number(body.size()) + "\r\n\r\n" + body);
-        QTRY_COMPARE(mock.bodies, QList<QByteArray>{body});
-        QTRY_VERIFY(client.peek(client.bytesAvailable()).contains("{\"done\":true}"));
-        QTRY_COMPARE(requests->count(), 1);
-        QVERIFY(requests->item(0)->text().contains("POST /v1/chat/completions"));
-        controller.stop();
-        QTRY_COMPARE(client.state(), QAbstractSocket::UnconnectedState);
-
-        clientInput->setText("192.0.2.10");
-        prepare->click();
-        QCOMPARE(controller.state(), SessionController::State::Ready);
-        QVERIFY(controller.config().has_value());
-        QCOMPARE(controller.config()->interfaceName, loopback.name());
-        QVERIFY(start->isEnabled());
-        start->click();
-        QVERIFY2(status->text().contains("no usable IPv4 address"), qPrintable(status->text()));
-        QCOMPARE(mock.bodies, QList<QByteArray>{body});
-    }
-
     void openAiCompatiblePathIsIncludedInDefaults() {
         const SessionConfig config;
         QVERIFY(config.apiPaths.contains("/v1/chat/completions"));
@@ -544,18 +437,26 @@ class M1FoundationTests : public QObject {
         auto *tabs = window.findChild<QTabWidget *>();
         auto *requests = window.findChild<QListWidget *>("observedRequests");
         QVERIFY(tabs && requests);
+        // Final tab order: Configuration, Settings, Requests, Held.
         QCOMPARE(tabs->tabText(0), QString("Configuration"));
-        QCOMPARE(tabs->tabText(1), QString("Requests"));
+        QCOMPARE(tabs->tabText(1), QString("Settings"));
+        QCOMPARE(tabs->tabText(2), QString("Requests"));
+        QCOMPARE(tabs->tabText(3), QString("Held"));
         QVERIFY(tabs->widget(0)->isAncestorOf(paths));
-        QVERIFY(tabs->widget(1)->isAncestorOf(requests));
+        QVERIFY(tabs->widget(2)->isAncestorOf(requests));
     }
 
     void oversizedAndDeepJsonDetailsUseBoundedRawFallback() {
         SessionController controller;
         MainWindow window(&controller);
         auto *list = window.findChild<QListWidget *>("observedRequests");
-        auto *details = window.findChild<QTextEdit *>("requestDetails");
-        QVERIFY(list && details);
+        // The read-only details view is now a bounded JSON tree with the established name.
+        auto *details = window.findChild<QTreeWidget *>("requestDetails");
+        auto *container = window.findChild<QWidget *>("requestDetailsTreeView");
+        QVERIFY(list && details && container);
+        QVERIFY(container->isAncestorOf(details));
+        auto *expandToggle = container->findChild<QPushButton *>();
+        QVERIFY(expandToggle != nullptr);
         const auto show = [&](quint64 id, const QByteArray &body) {
             auto *item = new QListWidgetItem("Synthetic resource-bound record", list);
             item->setData(Qt::UserRole, id);
@@ -566,17 +467,42 @@ class M1FoundationTests : public QObject {
         deep += QByteArray(128, '[') + "0" + QByteArray(128, ']') + '}';
         QVERIFY(!QJsonDocument::fromJson(deep).isNull());
         show(1001, deep);
-        QCOMPARE(details->toPlainText(), QString::fromUtf8(deep));
+        // Over-deep JSON falls back to the unchanged raw bytes as one read-only row.
+        QCOMPARE(details->topLevelItemCount(), 1);
+        QCOMPARE(details->topLevelItem(0)->text(0), QString::fromUtf8(deep));
         const QByteArray large = "{\"content\":\"" + QByteArray(600 * 1024, 'x') + "\"}";
         QVERIFY(!QJsonDocument::fromJson(large).isNull());
         show(1002, large);
-        QCOMPARE(details->toPlainText(), QString::fromUtf8(large));
+        QCOMPARE(details->topLevelItemCount(), 1);
+        QCOMPARE(details->topLevelItem(0)->text(0), QString::fromUtf8(large));
+        // Invalid JSON never becomes a tree.
+        const QByteArray invalid = "{\"broken\": ";
+        show(1004, invalid);
+        QCOMPARE(details->topLevelItemCount(), 1);
+        QCOMPARE(details->topLevelItem(0)->text(0), QString::fromUtf8(invalid));
+        // Bounded valid JSON renders as a tree: object label with child count, scalar leaves
+        // with the compact serialization, first two levels expanded by default.
         const QByteArray shallow = "{\"text\":\"brackets [ and { inside strings\"}";
         show(1003, shallow);
-        QCOMPARE(details->toPlainText(), QString::fromUtf8(QJsonDocument::fromJson(shallow).toJson(
-                                             QJsonDocument::Indented)));
+        QCOMPARE(details->topLevelItemCount(), 1);
+        auto *root = details->topLevelItem(0);
+        QCOMPARE(root->text(0), QString("{1}"));
+        QVERIFY(root->isExpanded()); // depth 0 defaults expanded
+        QCOMPARE(root->childCount(), 1);
+        QCOMPARE(root->child(0)->text(0), QString("text: \"brackets [ and { inside strings\""));
+        // The expand/collapse-all toggle flips every row and its own label.
+        // The toggle starts as "Expand all": one click expands every level and relabels.
+        expandToggle->click();
+        QCOMPARE(expandToggle->text(), QString("Collapse all"));
+        QVERIFY(root->isExpanded());
+        expandToggle->click();
+        QCOMPARE(expandToggle->text(), QString("Expand all"));
+        QVERIFY(!root->isExpanded());
         list->setCurrentRow(-1);
-        QVERIFY(details->toPlainText().isEmpty());
+        // Pinned current behavior: an empty selection renders one empty row (the widget only
+        // clear()s on explicit reset, never mid-selection), so the stale body is gone.
+        QCOMPARE(details->topLevelItemCount(), 1);
+        QCOMPARE(details->topLevelItem(0)->text(0), QString());
     }
 
     void requestDetailsStayScrolledAndPrettyPrintingPreservesRawBodies() {
@@ -925,6 +851,194 @@ class M1FoundationTests : public QObject {
         QCOMPARE(sent["messages"].toArray().at(0).toObject()["content"].toString(),
                  QString("hello [automatic]"));
         QVERIFY(window.close());
+    }
+    void transparentOnlyLayoutRemovesObserveAndKeepsTheFourTabs() {
+        SessionController controller;
+        MainWindow window(&controller);
+        auto *tabs = window.findChild<QTabWidget *>();
+        QVERIFY(tabs != nullptr);
+        QCOMPARE(tabs->count(), 4);
+        // Final tab order: Configuration, Settings, Requests, Held.
+        QCOMPARE(tabs->tabText(0), QString("Configuration"));
+        QCOMPARE(tabs->tabText(1), QString("Settings"));
+        QCOMPARE(tabs->tabText(2), QString("Requests"));
+        QCOMPARE(tabs->tabText(3), QString("Held"));
+
+        // The Observe proxy surface is gone entirely.
+        QVERIFY(window.findChild<QPushButton *>("startObserveButton") == nullptr);
+        // The kept configuration controls still exist with the renamed listener-port row.
+        auto *interfaces = window.findChild<QComboBox *>("interfaceInput");
+        auto *listenPort = window.findChild<QSpinBox *>("localListenPortInput");
+        auto *prepare = window.findChild<QPushButton *>("prepareButton");
+        QVERIFY(interfaces && listenPort && prepare);
+        QCOMPARE(listenPort->value(), 11434);
+        bool renamed = false, baseUrls = false, observeText = false;
+        const QList<QLabel *> labels = window.findChildren<QLabel *>();
+        for (const QLabel *label : labels) {
+            renamed = renamed || label->text().contains("Transparent listener port");
+            baseUrls = baseUrls || label->text().contains("Ollama base URL");
+            observeText = observeText || label->text().contains("Start Observe proxy") ||
+                          label->text().contains("Proxy listen port");
+        }
+        QVERIFY(renamed);
+        QVERIFY(!baseUrls); // no base-URL-change instructions remain anywhere
+        QVERIFY(!observeText);
+
+        // The transparent session controls now live on the Configuration page.
+        auto *start = window.findChild<QPushButton *>("startTransparentButton");
+        auto *stop = window.findChild<QPushButton *>("stopTransparentButton");
+        auto *status = window.findChild<QLabel *>("transparentSessionStatus");
+        QVERIFY(start && stop && status);
+        // The helper status surface is removed with the final transparent-only GUI.
+        QVERIFY(window.findChild<QPushButton *>("checkHelperStatusButton") == nullptr);
+        QVERIFY(window.findChild<QLabel *>("helperStatus") == nullptr);
+        QVERIFY(tabs->widget(0)->isAncestorOf(start));
+        QVERIFY(tabs->widget(0)->isAncestorOf(stop));
+        QVERIFY(tabs->widget(0)->isAncestorOf(status));
+        QVERIFY(start->isEnabled());
+        QVERIFY(!stop->isEnabled());
+        QCOMPARE(status->text(), QString("No transparent session."));
+
+        // Defaults: the interface combo selects en0 when present, and the address fields
+        // carry the 192.168.1.0 templates until edited; Prepare rejects them (unicast
+        // validation) without ever reaching a session shape.
+        if (interfaces->findData(QString("en0")) >= 0)
+            QCOMPARE(interfaces->currentData().toString(), QString("en0"));
+        auto *clientInput = window.findChild<QLineEdit *>("clientIpInput");
+        auto *serverInput = window.findChild<QLineEdit *>("serverIpInput");
+        auto *configStatus = window.findChild<QLabel *>("sessionStatus");
+        QVERIFY(clientInput && serverInput && configStatus);
+        QCOMPARE(clientInput->text(), QString("192.168.1.0"));
+        QCOMPARE(serverInput->text(), QString("192.168.1.0"));
+        prepare->click();
+        QCOMPARE(controller.state(), SessionController::State::Idle);
+        QVERIFY(!controller.config().has_value());
+        QVERIFY2(configStatus->text().contains("unicast") ||
+                     configStatus->text().contains("must differ"),
+                 qPrintable(configStatus->text()));
+    }
+
+    void clearSessionReleasesTheTransparentSessionAndResetsTheController() {
+        const auto interfaceName = [] {
+            for (const QNetworkInterface &entry : QNetworkInterface::allInterfaces()) {
+                const auto flags = entry.flags();
+                if (flags.testFlag(QNetworkInterface::IsUp) &&
+                    flags.testFlag(QNetworkInterface::IsRunning) &&
+                    !flags.testFlag(QNetworkInterface::IsLoopBack)) {
+                    for (const QNetworkAddressEntry &address : entry.addressEntries())
+                        if (address.ip().protocol() == QAbstractSocket::IPv4Protocol)
+                            return entry.name();
+                }
+            }
+            return QString();
+        }();
+        if (interfaceName.isEmpty())
+            QSKIP("An active non-loopback IPv4 interface is required for the release flow.");
+        if (loadHelperIdentity().status != HelperIdentityStatus::Loaded)
+            QSKIP("A helper identity is required for the release flow.");
+
+        SessionController controller;
+        int stops = 0;
+        TransparentSessionRequests requests;
+        requests.start = [](const XpcSessionControlClientTuple &, const QByteArray &,
+                            const QByteArray &) {
+            XpcSessionControlClientResult result;
+            result.status = XpcSessionControlClientStatus::Success;
+            result.ok = true;
+            result.state = QStringLiteral("active");
+            result.sessionId = QStringLiteral("0123456789abcdef");
+            result.sessionCapability = QByteArray(32, 'k');
+            return result;
+        };
+        requests.stop = [&stops](const QString &, const QByteArray &, const QByteArray &, int) {
+            ++stops;
+            XpcSessionControlClientResult result;
+            result.status = XpcSessionControlClientStatus::Success;
+            result.ok = true;
+            result.state = QStringLiteral("stopped");
+            return result;
+        };
+        MainWindow window(&controller, [] {
+            XpcReadOnlyClientResult result;
+            result.status = XpcReadOnlyClientStatus::ServiceUnavailable;
+            return result;
+        }, requests);
+        auto *interfaces = window.findChild<QComboBox *>("interfaceInput");
+        auto *client = window.findChild<QLineEdit *>("clientIpInput");
+        auto *server = window.findChild<QLineEdit *>("serverIpInput");
+        auto *prepare = window.findChild<QPushButton *>("prepareButton");
+        auto *start = window.findChild<QPushButton *>("startTransparentButton");
+        auto *stopButton = window.findChild<QPushButton *>("stopTransparentButton");
+        auto *clear = window.findChild<QPushButton *>("clearSessionButton");
+        auto *status = window.findChild<QLabel *>("transparentSessionStatus");
+        QVERIFY(interfaces && client && server && prepare && start && stopButton && clear &&
+                status);
+        // Automatic listen port keeps parallel GUI test binaries from colliding.
+        window.findChild<QSpinBox *>("localListenPortInput")->setValue(0);
+        const int interfaceRow = interfaces->findData(interfaceName);
+        if (interfaceRow < 0)
+            QSKIP("The active interface is not offered by the configuration combo.");
+        interfaces->setCurrentIndex(interfaceRow);
+        client->setText("192.0.2.10");
+        server->setText("198.51.100.30");
+        prepare->click();
+        QCOMPARE(controller.state(), SessionController::State::Ready);
+        start->click();
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("active"), 3000);
+        QVERIFY(!start->isEnabled()); // the transparent Start stays frozen while active
+
+        // Clear session releases the transparent session: the helper stop runs first, then
+        // the listener and the controller reset.
+        clear->click();
+        QTRY_COMPARE_WITH_TIMEOUT(stops, 1, 3000);
+        QCOMPARE(controller.state(), SessionController::State::Idle);
+        QTRY_VERIFY_WITH_TIMEOUT(!status->text().contains("active"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(start->isEnabled(), 3000); // finish un-freezes the Start
+        QTRY_VERIFY_WITH_TIMEOUT(!stopButton->isEnabled(), 3000);
+    }
+
+    void transparentStartGatingRejectsUnpreparedAndLoopbackOnlyShapes() {
+        // The Observe loopback relay case moved here as the GUI-level transparent gating
+        // matrix; its engine coverage already exists in the non-GUI proxy suites.
+        SessionController controller;
+        MainWindow window(&controller);
+        auto *start = window.findChild<QPushButton *>("startTransparentButton");
+        auto *status = window.findChild<QLabel *>("transparentSessionStatus");
+        QVERIFY(start && status);
+        QCOMPARE(status->text(), QString("No transparent session."));
+
+        // Nothing prepared: the transparent session reuses the prepared configuration.
+        start->click();
+        QCOMPARE(status->text(),
+                 QString("Prepare an interface configuration first; the transparent session "
+                         "reuses it."));
+        QVERIFY(start->isEnabled());
+
+        // A loopback-only configuration cannot redirect.
+        const auto loopback = QNetworkInterface::interfaceFromName("lo0");
+        if (!loopback.isValid())
+            QSKIP("The macOS lo0 interface is unavailable.");
+        auto *interfaces = window.findChild<QComboBox *>("interfaceInput");
+        auto *client = window.findChild<QLineEdit *>("clientIpInput");
+        auto *server = window.findChild<QLineEdit *>("serverIpInput");
+        auto *prepare = window.findChild<QPushButton *>("prepareButton");
+        QVERIFY(interfaces && client && server && prepare);
+        const int loopbackRow = interfaces->findData(loopback.name());
+        if (loopbackRow < 0)
+            QSKIP("The lo0 interface is not offered by the configuration combo.");
+        interfaces->setCurrentIndex(loopbackRow);
+        client->setText("127.0.0.1");
+        server->setText("127.0.0.1");
+        prepare->click();
+        // Transparent validation rejects loopback-only configurations at Prepare: no session
+        // shape is ever handed to the helper.
+        QCOMPARE(controller.state(), SessionController::State::Idle);
+        QVERIFY(!controller.config().has_value());
+        start->click();
+        QCOMPARE(status->text(),
+                 QString("Prepare an interface configuration first; the transparent session "
+                         "reuses it."));
+        QVERIFY(start->isEnabled());
     }
 };
 

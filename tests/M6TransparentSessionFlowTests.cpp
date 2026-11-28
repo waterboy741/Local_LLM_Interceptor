@@ -6,6 +6,7 @@
 #include <QLabel>
 #include <QNetworkInterface>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTimer>
 #include <QtTest>
 
@@ -127,6 +128,8 @@ class M6TransparentSessionFlowTests final : public QObject {
     }
 
     void startSession(MainWindow &window, RequestLog &log) {
+        // Automatic listen port keeps parallel GUI test binaries from colliding.
+        window.findChild<QSpinBox *>(QStringLiteral("localListenPortInput"))->setValue(0);
         window.findChild<QPushButton *>(QStringLiteral("startTransparentButton"))->click();
         QTRY_COMPARE_WITH_TIMEOUT(log.starts, 1, 3000);
         QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QLabel *>(
@@ -136,7 +139,7 @@ class M6TransparentSessionFlowTests final : public QObject {
                                  3000);
     }
 
-    void startSuccessActivatesHeartbeatAndStopAndFreezesObserve() {
+    void startSuccessActivatesHeartbeatAndStopAndFreezesTheConfiguration() {
         if (!haveInterface)
             QSKIP("An active non-loopback IPv4 interface is required for the offline flow.");
         if (loadHelperIdentity().status != HelperIdentityStatus::Loaded)
@@ -147,14 +150,15 @@ class M6TransparentSessionFlowTests final : public QObject {
         std::unique_ptr<MainWindow> window(makeWindow(&controller, log));
         auto *status = window->findChild<QLabel *>(QStringLiteral("transparentSessionStatus"));
         auto *stop = window->findChild<QPushButton *>(QStringLiteral("stopTransparentButton"));
-        auto *observe = window->findChild<QPushButton *>(QStringLiteral("startObserveButton"));
+        auto *start = window->findChild<QPushButton *>(QStringLiteral("startTransparentButton"));
         auto *timer = window->findChild<QTimer *>(QStringLiteral("transparentHeartbeatTimer"));
-        QVERIFY(status && stop && observe && timer);
+        QVERIFY(status && stop && start && timer);
+        QVERIFY(window->findChild<QPushButton *>(QStringLiteral("startObserveButton")) == nullptr);
 
         startSession(*window, log);
         QVERIFY(status->text().contains(QStringLiteral("Session 0123456789abcdef")));
         QVERIFY(stop->isEnabled());
-        QVERIFY(!observe->isEnabled()); // configuration frozen while the session is active
+        QVERIFY(!start->isEnabled()); // the transparent Start freezes while the session is active
         QVERIFY(timer->isActive());
 
         // A healthy heartbeat keeps the session: the label stays on the active text.
@@ -172,11 +176,8 @@ class M6TransparentSessionFlowTests final : public QObject {
             status->text().contains(QStringLiteral("stopped cleanly (state stopped).")), 3000);
         QVERIFY(!stop->isEnabled());
         QVERIFY(!timer->isActive());
-        // Pinned behavior: the transparent listener keeps running after the session stop, so
-        // the Observe start stays frozen until the listener is stopped too.
-        QVERIFY(!observe->isEnabled());
-        QVERIFY(window->findChild<QPushButton *>(QStringLiteral("startTransparentButton"))
-                    ->isEnabled());
+        // The transparent Start unfreezes once the session is verified stopped.
+        QVERIFY(start->isEnabled());
     }
 
     void startRejectionSurfacesTheBoundedReasonAndFinishesCleanly() {

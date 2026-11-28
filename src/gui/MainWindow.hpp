@@ -15,9 +15,11 @@ class QTimer;
 class QPushButton;
 namespace interceptor {
 
-// Injectable transparent-session request seam mirroring helperStatusRequest: each callable runs
-// off the GUI thread and defaults to the real pinned-helper XpcSessionControlClient. Tests
-// inject fakes through the three-callable constructor; default behavior is byte-identical.
+class JsonTreeViewWidget;
+
+// Injectable transparent-session request seam: each callable runs off the GUI thread and
+// defaults to the real pinned-helper XpcSessionControlClient. Tests inject fakes through the
+// requests constructor; default behavior is byte-identical.
 struct TransparentSessionRequests {
     std::function<XpcSessionControlClientResult(const XpcSessionControlClientTuple &tuple,
                                                 const QByteArray &probeSecret,
@@ -37,6 +39,8 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
   public:
     explicit MainWindow(SessionController *controller, QWidget *parent = nullptr);
+    // Kept for existing call sites (GUI test suites): the helper-status request seam is unused
+    // since the manual status control was removed — the callable is accepted and ignored.
     MainWindow(SessionController *controller,
                std::function<XpcReadOnlyClientResult()> helperStatusRequest,
                QWidget *parent = nullptr);
@@ -64,10 +68,9 @@ class MainWindow : public QMainWindow {
     ProxyServer proxy_;
     QSpinBox *listenPort_;
     QListWidget *requests_;
-    QTextEdit *details_;
+    JsonTreeViewWidget *details_ = nullptr;
     QListWidget *messageItems_;
-    QTextEdit *messageDetails_;
-    quint64 helperStatusGeneration_ = 0;
+    JsonTreeViewWidget *messageDetails_ = nullptr;
     QTimer *transparentHeartbeatTimer_ = nullptr;
     quint64 transparentRequestGeneration_ = 0;
     QString transparentSessionId_;
@@ -75,7 +78,6 @@ class MainWindow : public QMainWindow {
     QLabel *transparentSessionStatus_ = nullptr;
     QPushButton *transparentSessionStart_ = nullptr;
     QPushButton *transparentSessionStop_ = nullptr;
-    QPushButton *explicitProxyStart_ = nullptr;
     bool transparentHeartbeatInFlight_ = false;
 };
 } // namespace interceptor

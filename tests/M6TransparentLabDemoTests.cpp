@@ -90,8 +90,8 @@ class M6TransparentLabDemoTests final : public QObject {
         QVERIFY(!window.findChild<QPushButton *>("stopTransparentDemoButton"));
         QVERIFY(!window.findChild<QLineEdit *>("transparentDemoStatus"));
         QVERIFY(!window.findChild<QCheckBox *>("localDeviceInput"));
-        QCOMPARE(tabs->tabText(1), QStringLiteral("Requests"));
-        QCOMPARE(tabs->tabText(2), QStringLiteral("Modify settings"));
+        QCOMPARE(tabs->tabText(1), QStringLiteral("Settings"));
+        QCOMPARE(tabs->tabText(2), QStringLiteral("Requests"));
         QVERIFY(window.findChild<QListWidget *>("observedRequests"));
         QVERIFY(window.findChild<QComboBox *>("interceptionModeInput"));
     }

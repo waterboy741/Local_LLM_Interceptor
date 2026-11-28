@@ -1,4 +1,6 @@
-# Build and run llm_interceptor on macOS
+# Build and run llm_interceptor on macOS (historical, superseded)
+
+> **Historical note (superseded):** this runbook covers the explicit HTTP proxy workflow with its client base-URL change. The GUI no longer exposes it — the product is transparent interception driven from the Configuration page with the installed, configured helper; see the README and [the live lab runbook](m6/LIVE_LAB_RUNBOOK.md). Build instructions remain accurate; the workflow steps are history.
 
 Run the Mac commands from the repository root. This runbook covers the explicit HTTP proxy tested with OpenCode on Ubuntu and Ollama on a separate lab device. Start the application as your regular macOS user.
 

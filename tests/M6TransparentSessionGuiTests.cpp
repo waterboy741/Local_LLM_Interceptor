@@ -39,7 +39,7 @@ class M6TransparentSessionGuiTests final : public QObject {
     Q_OBJECT
 
   private slots:
-    void transparentTabIsLastAndTheEarlierTabsAreUnchanged() {
+    void transparentOnlyTabLayoutKeepsTheFourOriginalTabs() {
         SessionController controller;
         MainWindow window(&controller, [] {
             XpcReadOnlyClientResult result;
@@ -48,11 +48,12 @@ class M6TransparentSessionGuiTests final : public QObject {
         });
         auto *tabs = window.findChild<QTabWidget *>();
         QVERIFY(tabs != nullptr);
-        QCOMPARE(tabs->count(), 5);
-        const QList<QString> expected = {QStringLiteral("Configuration"), QStringLiteral("Requests"),
-                                         QStringLiteral("Modify settings"),
-                                         QStringLiteral("Held requests"),
-                                         QStringLiteral("Transparent session")};
+        QCOMPARE(tabs->count(), 4);
+        // Final tab order: Configuration, Settings, Requests, Held.
+        const QList<QString> expected = {QStringLiteral("Configuration"),
+                                         QStringLiteral("Settings"),
+                                         QStringLiteral("Requests"),
+                                         QStringLiteral("Held")};
         for (int index = 0; index < tabs->count(); ++index)
             QCOMPARE(tabs->tabText(index), expected.at(index));
         auto *status = window.findChild<QLabel *>(QStringLiteral("transparentSessionStatus"));
@@ -67,6 +68,13 @@ class M6TransparentSessionGuiTests final : public QObject {
         auto *timer = window.findChild<QTimer *>(QStringLiteral("transparentHeartbeatTimer"));
         QVERIFY(timer != nullptr);
         QVERIFY(!timer->isActive());
+        // The transparent controls moved onto the Configuration page (object names kept).
+        auto *start = window.findChild<QPushButton *>(QStringLiteral("startTransparentButton"));
+        QVERIFY(start != nullptr);
+        QVERIFY(tabs->widget(0)->isAncestorOf(start));
+        QVERIFY(tabs->widget(0)->isAncestorOf(stop));
+        QVERIFY(tabs->widget(0)->isAncestorOf(status));
+        QVERIFY(window.findChild<QPushButton *>(QStringLiteral("startObserveButton")) == nullptr);
     }
 
     void startRequiresAPreparedConfiguration() {

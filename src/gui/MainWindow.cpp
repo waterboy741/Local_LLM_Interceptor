@@ -1,4 +1,5 @@
 #include "MainWindow.hpp"
+#include "JsonTreeViewWidget.hpp"
 #include "inspection/InspectionArchive.hpp"
 #include "network/HelperIdentity.hpp"
 #include <QCheckBox>
@@ -27,6 +28,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTextEdit>
 #include <QTimer>
@@ -210,15 +212,10 @@ TransparentSessionRequests defaultTransparentRequests() {
 } // namespace
 
 MainWindow::MainWindow(SessionController *controller, QWidget *parent)
-    : MainWindow(
-          controller,
-          [] {
-              return queryTrustedHelperStatus(loadHelperIdentity(), [](const QByteArray &value) {
-                  return XpcReadOnlyServiceClient{}.trustedStatus(value);
-              });
-          },
-          parent) {}
+    : MainWindow(controller, {}, defaultTransparentRequests(), parent) {}
 
+// The helper-status request seam is unused since the manual status control was removed; the
+// callable is accepted and ignored so existing call sites keep compiling.
 MainWindow::MainWindow(SessionController *controller,
                        std::function<XpcReadOnlyClientResult()> helperStatusRequest,
                        QWidget *parent)
@@ -230,6 +227,7 @@ MainWindow::MainWindow(SessionController *controller,
                        TransparentSessionRequests sessionRequests, QWidget *parent)
     : QMainWindow(parent), controller_(controller),
       transparentRequests_(std::move(sessionRequests)) {
+    (void)helperStatusRequest;
     Q_ASSERT(controller_);
     setWindowTitle("llm_interceptor");
     auto *panel = new QWidget(this);
@@ -239,16 +237,17 @@ MainWindow::MainWindow(SessionController *controller,
     auto *configPage = new QWidget(tabs);
     auto *layout = new QVBoxLayout(configPage);
     tabs->addTab(configPage, "Configuration");
-    layout->addWidget(infoLabel("Prepare a proxy configuration, then explicitly "
-                                "start the Observe proxy.",
-                                panel));
+    layout->addWidget(
+        infoLabel("Prepare an interface configuration, then start a transparent session.", panel));
     auto *form = new QFormLayout;
     interface_ = new QComboBox(panel);
     interface_->setPlaceholderText("No network interfaces available");
     interface_->setObjectName("interfaceInput");
-    client_ = new QLineEdit(panel);
+    client_ = new QLineEdit(QStringLiteral("192.168.1.0"), panel);
     client_->setObjectName("clientIpInput");
-    server_ = new QLineEdit(panel);
+    // Visible template values: validation rejects these placeholders until the operator enters
+    // real unicast host addresses — intended, and the unicast rules stay untouched.
+    server_ = new QLineEdit(QStringLiteral("192.168.1.0"), panel);
     server_->setObjectName("serverIpInput");
     port_ = new QSpinBox(panel);
     port_->setRange(1, 65535);
@@ -257,6 +256,9 @@ MainWindow::MainWindow(SessionController *controller,
     port_->setObjectName("serverPortInput");
     paths_ = new QLineEdit(SessionConfig{}.apiPaths.join(','), panel);
     paths_->setObjectName("apiPathsInput");
+    // The default "/v1/chat/completions" must fit unclipped, but without forcing the window
+    // wide: a content-derived minimum only for this field keeps every other row shrinkable.
+    paths_->setMinimumWidth(paths_->fontMetrics().horizontalAdvance(paths_->text()) + 32);
     auto *interfaceRow = new QWidget(panel);
     auto *interfaceLayout = new QHBoxLayout(interfaceRow);
     interfaceLayout->setContentsMargins(0, 0, 0, 0);
@@ -274,7 +276,7 @@ MainWindow::MainWindow(SessionController *controller,
     listenPort_->setValue(11434);
     listenPort_->setButtonSymbols(QAbstractSpinBox::NoButtons);
     listenPort_->setSpecialValueText("Automatic");
-    form->addRow("Proxy listen port", listenPort_);
+    form->addRow("Transparent listener port", listenPort_);
     form->addRow("API paths (comma separated)", paths_);
     auto *historyLimit = new QSpinBox(panel);
     historyLimit->setObjectName("historyRecordLimitInput");
@@ -303,75 +305,11 @@ MainWindow::MainWindow(SessionController *controller,
         panel);
     status_->setObjectName("sessionStatus");
     layout->addWidget(status_);
-    auto *startProxy = new QPushButton("Start Observe proxy", panel);
-    startProxy->setObjectName("startObserveButton");
-    startProxy->setEnabled(false);
-    explicitProxyStart_ = startProxy;
-    layout->addWidget(startProxy);
-    auto *helperRow = new QWidget(panel);
-    auto *helperLayout = new QHBoxLayout(helperRow);
-    helperLayout->setContentsMargins(0, 0, 0, 0);
-    auto *checkHelperStatus = new QPushButton("Check helper status", helperRow);
-    checkHelperStatus->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-    checkHelperStatus->setObjectName("checkHelperStatusButton");
-    auto *helperStatus = new QLabel("Helper status not checked.", helperRow);
-    helperStatus->setObjectName("helperStatus");
-    helperStatus->setWordWrap(true);
-    helperStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
-    helperLayout->addWidget(checkHelperStatus);
-    helperLayout->addWidget(helperStatus, 1);
-    layout->addWidget(helperRow);
-    connect(
-        checkHelperStatus, &QPushButton::clicked, this,
-        [this, checkHelperStatus, helperStatus, helperStatusRequest] {
-            checkHelperStatus->setEnabled(false);
-            helperStatus->setText("Checking helper service…");
-            const auto requestGeneration = ++helperStatusGeneration_;
-            auto *watcher = new QFutureWatcher<XpcReadOnlyClientResult>(this);
-            connect(
-                watcher, &QFutureWatcher<XpcReadOnlyClientResult>::finished, this,
-                [this, watcher, checkHelperStatus, helperStatus, requestGeneration] {
-                    // The worker owns only the copied request callable. Its bounded XPC
-                    // wait can finish after this window closes or the session is cleared.
-                    if (requestGeneration != helperStatusGeneration_) {
-                        watcher->deleteLater();
-                        return;
-                    }
-                    const auto result = watcher->result();
-                    if (result.succeeded()) {
-                        helperStatus->setText(
-                            QString(result.peerIdentityVerified
-                                        ? "Helper identity verified — state: %1 (protocol v%2)."
-                                        : "Helper available — state: %1 (protocol v%2).")
-                                .arg(result.state)
-                                .arg(result.protocolVersion));
-                    } else if (result.status == XpcReadOnlyClientStatus::ServiceUnavailable) {
-                        helperStatus->setText(
-                            "Helper unavailable — launchd service is not available.");
-                    } else if (result.status == XpcReadOnlyClientStatus::HelperIdentityMissing) {
-                        helperStatus->setText("Helper identity not configured.");
-                    } else if (result.status == XpcReadOnlyClientStatus::HelperIdentityInvalid) {
-                        helperStatus->setText("Helper identity configuration is invalid.");
-                    } else if (result.status == XpcReadOnlyClientStatus::PeerIdentityMismatch) {
-                        helperStatus->setText(
-                            "Helper identity does not match the configured requirement.");
-                    } else if (result.status ==
-                               XpcReadOnlyClientStatus::PeerVerificationSetupFailed) {
-                        helperStatus->setText("Helper identity verification could not be set up.");
-                    } else if (result.status == XpcReadOnlyClientStatus::TimedOut) {
-                        helperStatus->setText("Helper status check timed out.");
-                    } else {
-                        helperStatus->setText("Helper status check failed.");
-                    }
-                    checkHelperStatus->setEnabled(true);
-                    watcher->deleteLater();
-                });
-            watcher->setFuture(QtConcurrent::run(helperStatusRequest));
-        });
-    connect(stop, &QPushButton::clicked, this, [this, helperStatus, checkHelperStatus] {
-        ++helperStatusGeneration_;
-        helperStatus->setText("Helper status not checked.");
-        checkHelperStatus->setEnabled(true);
+    connect(stop, &QPushButton::clicked, this, [this] {
+        // Clearing the session releases the transparent session (helper stop first, then the
+        // local listener and controller state).
+        if (!transparentSessionId_.isEmpty())
+            beginStopTransparentSession(false);
         controller_->stop();
     });
     auto *requestPage = new QWidget(tabs);
@@ -403,10 +341,7 @@ MainWindow::MainWindow(SessionController *controller,
     auto *fullJsonLayout = new QVBoxLayout(fullJsonSection);
     fullJsonLayout->setContentsMargins(0, 0, 0, 0);
     fullJsonLayout->addWidget(new QLabel("Full JSON", fullJsonSection));
-    details_ = new QTextEdit(fullJsonSection);
-    details_->setReadOnly(true);
-    details_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    details_->setObjectName("requestDetails");
+    details_ = new JsonTreeViewWidget(QStringLiteral("requestDetails"), fullJsonSection);
     fullJsonLayout->addWidget(details_);
     requestDetailsSplit->addWidget(fullJsonSection);
     auto *messagesSection = new QWidget(requestDetailsSplit);
@@ -416,18 +351,14 @@ MainWindow::MainWindow(SessionController *controller,
     messageItems_ = new QListWidget(messagesSection);
     messageItems_->setObjectName("messageItems");
     messagesLayout->addWidget(messageItems_);
-    messageDetails_ = new QTextEdit(messagesSection);
-    messageDetails_->setReadOnly(true);
-    messageDetails_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    messageDetails_->setObjectName("messageDetails");
+    messageDetails_ = new JsonTreeViewWidget(QStringLiteral("messageDetails"), messagesSection);
     messagesLayout->addWidget(messageDetails_);
     requestDetailsSplit->addWidget(messagesSection);
     requestDetailsSplit->setStretchFactor(0, 1);
     requestDetailsSplit->setStretchFactor(1, 1);
     connect(messageItems_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
         const auto text = item ? item->data(Qt::UserRole).toString() : QString();
-        if (messageDetails_->toPlainText() != text)
-            messageDetails_->setPlainText(text);
+        messageDetails_->setJsonText(text);
     });
     auto *diff = new QTextEdit(requestPage);
     diff->setReadOnly(true);
@@ -435,7 +366,7 @@ MainWindow::MainWindow(SessionController *controller,
     requestLayout->addWidget(diff);
     auto *settingsPage = new QWidget(tabs);
     auto *settingsLayout = new QVBoxLayout(settingsPage);
-    tabs->addTab(settingsPage, "Modify settings");
+    tabs->addTab(settingsPage, "Settings");
     auto *mode = new QComboBox(settingsPage);
     mode->addItems({"Observe", "Modify"});
     mode->setObjectName("interceptionModeInput");
@@ -566,7 +497,10 @@ MainWindow::MainWindow(SessionController *controller,
     connect(applyMode, &QPushButton::clicked, this, [applySettings] { applySettings(); });
     auto *heldPage = new QWidget(tabs);
     auto *heldLayout = new QVBoxLayout(heldPage);
-    tabs->addTab(heldPage, "Held requests");
+    tabs->addTab(heldPage, "Held");
+    // Requested tab order: Configuration, Settings, Requests, Held requests — the Settings page
+    // was created third; move it to index 1 (page contents and object names unchanged).
+    tabs->tabBar()->moveTab(2, 1);
     auto *heldList = new QListWidget(heldPage);
     heldList->setObjectName("heldRequests");
     heldLayout->addWidget(heldList);
@@ -722,9 +656,8 @@ MainWindow::MainWindow(SessionController *controller,
                         : "Unmodified") +
                        "\nAudit:\n" + item->data(Qt::UserRole + 3).toString()
                  : QString();
-        // Replacing a QTextDocument resets scroll and text selection, even for identical text.
-        if (details_->toPlainText() != bodyText)
-            details_->setPlainText(bodyText);
+        // The tree view no-ops on identical text so selection and expansion state survive.
+        details_->setJsonText(bodyText);
         {
             const QSignalBlocker blocker(messageItems_);
             messageItems_->clear();
@@ -895,54 +828,8 @@ MainWindow::MainWindow(SessionController *controller,
         *displayedRequest = 0;
         summary->setText("Replay cleared.");
     });
-    connect(
-        startProxy, &QPushButton::clicked, this,
-        [this, startProxy, applySettings, historyLimit, historyMemory] {
-            if (!applySettings())
-                return;
-            const auto config = controller_->config();
-            if (!config)
-                return;
-            ProxyOptions options;
-            options.listenPort = listenPort_->value();
-            options.maxHistory = static_cast<std::size_t>(historyLimit->value());
-            options.maxHistoryBytes =
-                static_cast<std::size_t>(historyMemory->value()) * 1024 * 1024;
-            // A first Ollama request may load the model before sending response headers.
-            options.timeoutMs = 120000;
-            const bool local = config->interfaceName.isEmpty();
-            if (local) {
-                options.listenAddress = "127.0.0.1";
-            } else {
-                const auto address = usableInterfaceIPv4(config->interfaceName);
-                if (!address) {
-                    status_->setText("The selected interface is inactive or has no usable "
-                                     "IPv4 address. Refresh interfaces and try again.");
-                    return;
-                }
-                options.listenAddress = *address;
-                options.allowedClientIp = config->clientIp;
-            }
-            if (proxy_.start(*config, options)) {
-                const QString url =
-                    QString("http://%1:%2").arg(options.listenAddress).arg(proxy_.listenPort());
-                status_->setText(local
-                                     ? QString("Proxy listening at %1 — set the local client's "
-                                               "Ollama base URL to this address.")
-                                           .arg(url)
-                                     : QString("Proxy listening at %1 — set the remote client's "
-                                               "Ollama base URL to this Mac LAN address. Requests "
-                                               "sent to the unchanged server address are not "
-                                               "redirected.")
-                                           .arg(url));
-                startProxy->setEnabled(false);
-                listenPort_->setEnabled(false);
-            } else
-                status_->setText("Could not start the proxy. Clear any loaded replay, then check "
-                                 "the selected endpoint and listener port.");
-        });
     connect(controller_, &SessionController::stateChanged, this,
-            [this, startProxy, displayedRequest, summary](SessionController::State state) {
+            [this, displayedRequest, summary](SessionController::State state) {
                 if (state == SessionController::State::Stopping) {
                     proxy_.stop();
                     proxy_.clearOfflineReplay();
@@ -953,8 +840,6 @@ MainWindow::MainWindow(SessionController *controller,
                     messageDetails_->clear();
                     summary->setText("No retained requests");
                 }
-                startProxy->setEnabled(state == SessionController::State::Ready &&
-                                       proxy_.listenPort() == 0 && transparentSessionId_.isEmpty());
                 listenPort_->setEnabled(state == SessionController::State::Idle);
             });
     auto *about = menuBar()->addAction("About / License");
@@ -975,8 +860,13 @@ MainWindow::MainWindow(SessionController *controller,
                                 name);
         }
         const int preserved = interface_->findData(previous);
-        if (preserved >= 0)
+        if (preserved >= 0) {
             interface_->setCurrentIndex(preserved);
+        } else {
+            // Familiar default: the lab's primary interface when present, else first-available.
+            const int en0 = interface_->findData(QStringLiteral("en0"));
+            interface_->setCurrentIndex(en0 >= 0 ? en0 : 0);
+        }
         prepare->setEnabled(controller_->state() == SessionController::State::Idle &&
                             interface_->count() > 0);
         status_->setText(
@@ -991,7 +881,8 @@ MainWindow::MainWindow(SessionController *controller,
             listenPort_->setValue(0);
         SessionConfig config{interface_->currentData().toString(), client_->text(), server_->text(),
                              port_->value(), paths_->text().split(',')};
-        config.explicitProxy = true;
+        // Transparent mode is the product: prepare derives the transparent shape (physical
+        // interface, real client) and non-explicit validation enforces the lo0 rejection.
         const auto selectedInterface = QNetworkInterface::interfaceFromName(config.interfaceName);
         if (selectedInterface.flags().testFlag(QNetworkInterface::IsLoopBack) &&
             config.clientIp == "127.0.0.1" && config.serverIp == "127.0.0.1")
@@ -1019,26 +910,22 @@ MainWindow::MainWindow(SessionController *controller,
                 status_->setText(idle ? "Idle — no network changes"
                                       : "Configuration prepared — no network changes");
             });
-    auto *transparentPage = new QWidget(tabs);
-    auto *transparentLayout = new QVBoxLayout(transparentPage);
-    tabs->addTab(transparentPage, "Transparent session");
-    transparentLayout->addWidget(infoLabel(
-        "Start requests an authenticated scoped PF/ARP session over the fixed privileged XPC "
-        "service. It needs the installed, operator-configured helper; when the helper is absent "
-        "or its identity is not configured, the request fails closed and nothing is mutated.",
-        transparentPage));
-    transparentSessionStart_ = new QPushButton("Start Transparent session", transparentPage);
+    // Transparent session controls live on the Configuration page (config fields → Prepare /
+    // Clear → helper status → session controls): transparent mode is the product surface.
+    transparentSessionStart_ = new QPushButton("Start Transparent session", configPage);
     transparentSessionStart_->setObjectName("startTransparentButton");
-    transparentSessionStop_ = new QPushButton("Stop Transparent session", transparentPage);
+    transparentSessionStart_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    transparentSessionStop_ = new QPushButton("Stop Transparent session", configPage);
     transparentSessionStop_->setObjectName("stopTransparentButton");
     transparentSessionStop_->setEnabled(false);
-    transparentSessionStatus_ = new QLabel("No transparent session.", transparentPage);
+    transparentSessionStop_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    transparentSessionStatus_ = new QLabel("No transparent session.", configPage);
     transparentSessionStatus_->setObjectName("transparentSessionStatus");
     transparentSessionStatus_->setWordWrap(true);
     transparentSessionStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
-    transparentLayout->addWidget(transparentSessionStart_);
-    transparentLayout->addWidget(transparentSessionStop_);
-    transparentLayout->addWidget(transparentSessionStatus_);
+    layout->addWidget(transparentSessionStart_);
+    layout->addWidget(transparentSessionStop_);
+    layout->addWidget(transparentSessionStatus_);
     transparentHeartbeatTimer_ = new QTimer(this);
     transparentHeartbeatTimer_->setObjectName("transparentHeartbeatTimer");
     transparentHeartbeatTimer_->setInterval(2000);
@@ -1098,14 +985,13 @@ void MainWindow::beginStartTransparentSession() {
     }
     if (config->interfaceName.isEmpty()) {
         transparentSessionStatus_->setText(
-            "Transparent sessions need a selected physical interface; loopback-only explicit "
+            "Transparent sessions need a selected physical interface; loopback-only "
             "configurations cannot redirect.");
         return;
     }
-    // Derive the transparent shape of the prepared configuration: the explicit-proxy flag
-    // belongs to the Observe proxy, and the transparent listener rejects explicitProxy
-    // configurations. One copy feeds the listener, the readiness revalidation, and the Start
-    // tuple so every value agrees.
+    // Derive the transparent shape of the prepared configuration (the transparent listener
+    // rejects explicitProxy configurations). One copy feeds the listener, the readiness
+    // revalidation, and the Start tuple so every value agrees.
     SessionConfig transparentConfig = *config;
     transparentConfig.explicitProxy = false;
     const auto configurationErrors = transparentConfig.validate();
@@ -1116,7 +1002,8 @@ void MainWindow::beginStartTransparentSession() {
     const bool proxyAlreadyRunning = proxy_.listenPort() != 0;
     if (proxyAlreadyRunning && !proxy_.transparentReadiness()) {
         transparentSessionStatus_->setText(
-            "An explicit proxy session is active. Stop it before starting a transparent one.");
+            "The listener is running without transparent readiness. Clear the session and "
+            "retry.");
         return;
     }
     const auto address = usableInterfaceIPv4(config->interfaceName);
@@ -1181,7 +1068,6 @@ void MainWindow::beginStartTransparentSession() {
                                 "operations and verifies heartbeats. Session %1.")
                             .arg(transparentSessionId_));
                     transparentSessionStop_->setEnabled(true);
-                    explicitProxyStart_->setEnabled(false);
                     transparentHeartbeatInFlight_ = false;
                     transparentHeartbeatTimer_->start();
                     return;
@@ -1278,12 +1164,9 @@ void MainWindow::finishTransparentSession() {
     transparentSessionId_.clear();
     transparentSessionStop_->setEnabled(false);
     transparentSessionStart_->setEnabled(true);
-    explicitProxyStart_->setEnabled(controller_->state() == SessionController::State::Ready &&
-                                    proxy_.listenPort() == 0);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
-    ++helperStatusGeneration_;
     const bool hadTransparentSession = !transparentSessionId_.isEmpty();
     if (hadTransparentSession) {
         beginStopTransparentSession(true);

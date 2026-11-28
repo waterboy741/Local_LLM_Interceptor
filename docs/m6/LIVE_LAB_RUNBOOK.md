@@ -19,7 +19,7 @@ sudo sh -c 'printf "enabled=true\npeer-code-requirement=cdhash H\"<GUI-CDHASH>\"
 sudo launchctl bootstrap system /Library/LaunchDaemons/org.local-llm-interceptor.helper.plist
 ```
 
-Expectation: on-demand launch pulls no visible output; the GUI's **Check helper status** must print `Helper identity verified — state: inactive (protocol v1)`. Any differently built GUI is refused (connection closed, no reply).
+Expectation: on-demand launch pulls no visible output. The GUI has no manual helper-status control anymore: a **Start Transparent session** attempt is the live identity check — a pinned GUI reaching `active` proves mutual verification, and a differently built GUI is refused (connection closed, no reply, bounded Start failure in the GUI). For an offline identity check outside the GUI, use the read-only status CLI against the fixed service.
 
 ## PF attachment references (required)
 
@@ -47,7 +47,7 @@ Cold or stale entries reject Start with `neighbor_identity_unavailable` by desig
 ## GUI transparent Start
 
 1. Configuration tab: prepare an interface configuration (physical interface, client, upstream, ports).
-2. Transparent session tab: **Start**. Expect the state to pass `start` → `active`. A bounded reject reason names the failing boundary; the helper log carries one `llm_interceptor.scoped-phase … duration_ms=` line per phase on Start and Stop.
+2. On the same Configuration page (below the helper status row), **Start Transparent session**. Expect the state to pass `start` → `active`. A bounded reject reason names the failing boundary; the helper log carries one `llm_interceptor.scoped-phase … duration_ms=` line per phase on Start and Stop.
 3. Client/OpenCode sends to the **unchanged** Ollama URL; the request must appear in GUI **Requests**; manual modification delivers the edited payload to the client.
 
 ## Capture checklist (during the active session)
@@ -61,7 +61,7 @@ ssh client 'ip neigh | grep 192.168.1.141'    # client sees: server IP at resear
 
 ## Stop and restoration checks
 
-GUI **Stop**, then verify: client `ip neigh` shows the original server MAC restored; `pfctl -s References` shows the token released (`No pf starter references held` is this build's empty state); the anchor's `nat`/`rules` listings are verified empty; the obligations journal in the state directory is empty/absent. Main-ruleset anchor reference rows deliberately remain.
+GUI **Stop Transparent session** (Configuration page), then verify: client `ip neigh` shows the original server MAC restored; `pfctl -s References` shows the token released (`No pf starter references held` is this build's empty state); the anchor's `nat`/`rules` listings are verified empty; the obligations journal in the state directory is empty/absent. Main-ruleset anchor reference rows deliberately remain.
 
 ## Troubleshooting
 

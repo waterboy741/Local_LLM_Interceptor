@@ -1,4 +1,6 @@
-# Single Mac explicit proxy demo
+# Single Mac explicit proxy demo (historical, superseded)
+
+> **Historical note (superseded):** this walkthrough covers the M2 explicit Observe-proxy product, which the GUI no longer exposes — the product surface is transparent interception with the installed helper (see the README and [the live lab runbook](m6/LIVE_LAB_RUNBOOK.md)). The demo remains valid as engine history; the explicit-proxy path lives on only in the non-GUI engine tests.
 
 Use this walkthrough to show request inspection, manual editing, and streaming with a synthetic upstream. You need the built app and Python 3. The client, proxy, and mock server all run on the Mac's loopback interface.
 

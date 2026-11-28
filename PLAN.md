@@ -1,6 +1,6 @@
 # llm_interceptor — Development Plan
 
-M0–M5 met their offline acceptance criteria. Explicit HTTP proxying was verified from a second device. One manually staged transparent trial succeeded under a temporary checksum setting. M6 remains open for automated activation, installed-helper verification, and recovery.
+M0–M5 met their offline acceptance criteria. Explicit HTTP proxying was verified from a second device. One manually staged transparent trial succeeded under a temporary checksum setting. M6 completed November 28, 2026: automated activation, installed-helper verification, and recovery were validated live; the transparent session, failure matrix, and cleanup walkthroughs are recorded in the live-evidence tables.
 
 ## Purpose and scope
 
@@ -148,6 +148,8 @@ Acceptance:
 - Relevant debug, release, and sanitizer checks pass. Packaging artifacts and the lab runbook are prepared; installation/privilege and device walkthrough verification are deferred to M6.
 
 ### M6 — Authorized Lab Validation
+
+Completed November 28, 2026. All three roles voted COMPLETE across the implementation, GUI, and review waves; debug, release, sanitizer, and CI passed (CI green at `76237a4`); the operator repeated the demo and cleanup on the target lab; every known limitation has a documented precondition or recovery instruction.
 
 Use the [live handoff](docs/M6_LIVE_HANDOFF.md) for implementation order and the [completion plan](docs/PROJECT_COMPLETION_PLAN.md) for lab prerequisites. The [historical minimal demo plan](docs/M6_MINIMAL_LAB_DEMO.md) records the bounded manual trial; its former GUI controls have been removed.
 

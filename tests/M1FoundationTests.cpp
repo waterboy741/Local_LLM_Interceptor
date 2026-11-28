@@ -1,4 +1,3 @@
-#include "MockOllama.hpp"
 #include "core/BoundedHistory.hpp"
 #include "core/SessionConfig.hpp"
 #include "gui/MainWindow.hpp"
@@ -460,11 +459,14 @@ class M1FoundationTests : public QObject {
             result.state = QStringLiteral("stopped");
             return result;
         };
-        MainWindow window(&controller, [] {
-            XpcReadOnlyClientResult result;
-            result.status = XpcReadOnlyClientStatus::ServiceUnavailable;
-            return result;
-        }, requests);
+        MainWindow window(
+            &controller,
+            [] {
+                XpcReadOnlyClientResult result;
+                result.status = XpcReadOnlyClientStatus::ServiceUnavailable;
+                return result;
+            },
+            requests);
         auto *interfaces = window.findChild<QComboBox *>("interfaceInput");
         auto *client = window.findChild<QLineEdit *>("clientIpInput");
         auto *server = window.findChild<QLineEdit *>("serverIpInput");
@@ -541,6 +543,157 @@ class M1FoundationTests : public QObject {
                  QString("Prepare an interface configuration first; the transparent session "
                          "reuses it."));
         QVERIFY(start->isEnabled());
+    }
+
+    void rulesInputGlueValidatesThroughTheRealWidgets() {
+        SessionController controller;
+        MainWindow window(&controller);
+        auto *rules = window.findChild<QTextEdit *>("rulesInput");
+        auto *apply = window.findChild<QPushButton *>("applyModificationOptionsButton");
+        QVERIFY(rules && apply);
+        QCOMPARE(rules->toPlainText(), QString("[]"));
+        QVERIFY(rules->placeholderText().contains("prompt-rule"));
+
+        apply->click();
+        bool activeObserve = false;
+        for (QLabel *candidate : window.findChildren<QLabel *>())
+            activeObserve =
+                activeObserve || candidate->text() == QString("Active mode: Observe — no edits");
+        QVERIFY(activeObserve);
+
+        rules->setPlainText("not-json");
+        apply->click();
+        bool arrayError = false;
+        for (QLabel *candidate : window.findChildren<QLabel *>())
+            arrayError = arrayError || candidate->text() == QString("Rules must be a JSON array; "
+                                                                    "settings were not applied.");
+        QVERIFY2(arrayError, "the bounded rules error must surface on the Settings page");
+
+        rules->setPlainText("[\"not-an-object\"]");
+        apply->click();
+        bool eachRule = false;
+        for (QLabel *candidate : window.findChildren<QLabel *>())
+            eachRule = eachRule || candidate->text() == QString("Each rule must be an object.");
+        QVERIFY(eachRule);
+
+        rules->setPlainText("[{\"id\":\"r\",\"path\":\"/api/generate\",\"fieldPath\":"
+                            "[\"prompt\"],\"value\":\"Synthetic prompt\"}]");
+        apply->click();
+        bool active = false;
+        for (QLabel *candidate : window.findChildren<QLabel *>())
+            active = active || candidate->text().contains("Active mode: Observe");
+        QVERIFY(active);
+    }
+
+    void heldEditorGlueAppliesLastMessageThroughTheWidgets() {
+        SessionController controller;
+        MainWindow window(&controller);
+        auto *editor = window.findChild<QTextEdit *>("heldBodyEditor");
+        auto *lastEditor = window.findChild<QTextEdit *>("heldLastMessageEditor");
+        auto *applyLast = window.findChild<QPushButton *>("applyLastMessageButton");
+        auto *forwardOriginal = window.findChild<QPushButton *>("forwardOriginalButton");
+        auto *forwardEdited = window.findChild<QPushButton *>("forwardEditedButton");
+        QVERIFY(editor && lastEditor && applyLast && forwardOriginal && forwardEdited);
+        // No held request selected: the forward actions stay disabled and the last-message
+        // surface starts empty and disabled.
+        QVERIFY(!forwardOriginal->isEnabled());
+        QVERIFY(!forwardEdited->isEnabled());
+        QVERIFY(!lastEditor->isEnabled());
+        QVERIFY(!applyLast->isEnabled());
+        bool noLastMessage = false;
+        for (QLabel *candidate : window.findChildren<QLabel *>())
+            noLastMessage =
+                noLastMessage || candidate->text() == QString("No last message in the editable "
+                                                              "JSON.");
+        QVERIFY(noLastMessage);
+
+        // A valid editable body with messages enables the last-message surface.
+        editor->setPlainText(
+            "{\"model\":\"fixture\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+        QVERIFY(lastEditor->isEnabled());
+        QVERIFY(applyLast->isEnabled());
+        QVERIFY(lastEditor->toPlainText().contains("hello"));
+
+        // An invalid replacement value is rejected with the bounded error.
+        lastEditor->setPlainText("{ broken");
+        applyLast->click();
+        bool invalidValue = false;
+        for (QLabel *candidate : window.findChildren<QLabel *>())
+            invalidValue =
+                invalidValue ||
+                candidate->text() == QString("Last message must be one valid JSON value.");
+        QVERIFY(invalidValue);
+
+        // A valid replacement rewrites the last message in the editable JSON.
+        lastEditor->setPlainText("{\"role\":\"assistant\",\"content\":\"edited\"}");
+        applyLast->click();
+        QVERIFY(editor->toPlainText().contains("assistant"));
+        QVERIFY(editor->toPlainText().contains("edited"));
+        bool applied = false;
+        for (QLabel *candidate : window.findChildren<QLabel *>())
+            applied = applied || candidate->text().contains("Applied to editable JSON.");
+        QVERIFY(applied);
+
+        // A non-object editable body is rejected once the last-message surface is engaged
+        // (the last editor must hold a pending edit so the buttons stay enabled).
+        editor->setPlainText(
+            "{\"model\":\"fixture\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+        lastEditor->setPlainText("true"); // dirty the last-message edit
+        editor->setPlainText("[]");
+        applyLast->click();
+        bool mustBeObject = false;
+        for (QLabel *candidate : window.findChildren<QLabel *>())
+            mustBeObject = mustBeObject ||
+                           candidate->text() == QString("Editable request must be a JSON object.");
+        QVERIFY(mustBeObject);
+    }
+
+    void jsonTreeRendersTheNodeBudgetAndKeepsToggleStateAfterRerender() {
+        SessionController controller;
+        MainWindow window(&controller);
+        auto *list = window.findChild<QListWidget *>("observedRequests");
+        auto *details = window.findChild<QTreeWidget *>("requestDetails");
+        auto *container = window.findChild<QWidget *>("requestDetailsTreeView");
+        QVERIFY(list && details && container);
+        auto *expandToggle = container->findChild<QPushButton *>();
+        QVERIFY(expandToggle != nullptr);
+        const auto show = [&](quint64 id, const QByteArray &body) {
+            auto *item = new QListWidgetItem("Synthetic record", list);
+            item->setData(Qt::UserRole, id);
+            item->setData(Qt::UserRole + 1, body);
+            list->setCurrentItem(item);
+        };
+        // Node budget: root(1) + array(1) + 998 leaves = 1000 nodes renders as a tree.
+        QByteArray within = "{\"a\":[";
+        for (int index = 0; index < 998; ++index) {
+            if (index)
+                within += ',';
+            within += QByteArray::number(index);
+        }
+        within += "]}";
+        show(1, within);
+        QCOMPARE(details->topLevelItemCount(), 1);
+        QCOMPARE(details->topLevelItem(0)->text(0), QString("{1}"));
+        QCOMPARE(details->topLevelItem(0)->child(0)->text(0), QString("a [998]"));
+        // One more leaf (1001 nodes) exceeds the budget and falls back to the raw bytes.
+        QByteArray over = within;
+        over.replace("]}", ",997]}");
+        show(2, over);
+        QCOMPARE(details->topLevelItemCount(), 1);
+        // The fallback row carries the readable (pretty-printed) text unchanged in structure.
+        const QString expectedRaw =
+            QString::fromUtf8(QJsonDocument::fromJson(over).toJson(QJsonDocument::Indented));
+        QCOMPARE(details->topLevelItem(0)->text(0), expectedRaw);
+
+        // Toggle pin: a re-render resets the toggle label to "Expand all" (the truthful
+        // default-expansion state) while the fresh root renders expanded by default.
+        show(3, QByteArray("{\"text\":\"second\"}"));
+        QCOMPARE(expandToggle->text(), QString("Expand all"));
+        expandToggle->click();
+        QCOMPARE(expandToggle->text(), QString("Collapse all"));
+        show(4, QByteArray("{\"text\":\"third\"}"));
+        QVERIFY(details->topLevelItem(0)->isExpanded());
+        QCOMPARE(expandToggle->text(), QString("Expand all"));
     }
 };
 

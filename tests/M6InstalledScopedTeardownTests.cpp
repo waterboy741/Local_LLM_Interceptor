@@ -53,7 +53,9 @@ class CorpusCommandIo final : public InstalledScopedCommandIo {
     QList<CorpusCommandCall> calls;
     QString interfaceName = QStringLiteral("en0");
     bool attachmentListingFailed = false;
+    bool attachmentNatFailed = false;
     QString attachmentListing;
+    QString attachmentNatListing;
     bool enableStarted = true;
     QString enableOutput = liveEnableOutput(42);
     QString enableStdout;
@@ -97,13 +99,18 @@ class CorpusCommandIo final : public InstalledScopedCommandIo {
         }
         const bool isPfctl = call.program == QStringLiteral("/sbin/pfctl");
         if (isPfctl && call.arguments.value(0) == QStringLiteral("-s") &&
-            call.arguments.size() == 2 && call.arguments.value(1) == QStringLiteral("rules")) {
-            // The attachment-verification listing of the MAIN ruleset.
-            if (attachmentListingFailed) {
+            call.arguments.size() == 2 &&
+            (call.arguments.value(1) == QStringLiteral("rules") ||
+             call.arguments.value(1) == QStringLiteral("nat"))) {
+            // The attachment verification queries BOTH listings: the NAT ruleset carries the
+            // `rdr-anchor` declaration, the filter ruleset the `anchor` declaration.
+            const bool isNat = call.arguments.value(1) == QStringLiteral("nat");
+            if (isNat ? attachmentNatFailed : attachmentListingFailed) {
                 result.exitCode = 1;
                 return result;
             }
-            result.standardOutput = attachmentListing.toStdString();
+            result.standardOutput =
+                (isNat ? attachmentNatListing : attachmentListing).toStdString();
             result.standardError = listingStderr.toStdString();
             return result;
         }
@@ -411,27 +418,67 @@ class M6InstalledScopedTeardownTests final : public QObject {
         }
     }
 
-    void spawnAttachmentClassifierClassifiesTheLiveMainRulesetShapes() {
+    void spawnAttachmentClassifierClassifiesTheLiveTwoListingShapes() {
         CorpusCommandIo commands;
-        // Live shape: ALTQ preamble on stderr, both anchor-family declarations present.
+        // Live shapes (November 28 ground truth): the NAT ruleset carries `rdr-anchor`, the
+        // filter ruleset carries `anchor`; the ALTQ status preamble arrives on stderr.
+        commands.attachmentNatListing =
+            QStringLiteral("rdr-anchor \"llm_interceptor/*\" all\n");
         commands.attachmentListing =
-            QStringLiteral("anchor \"llm_interceptor/*\" all\nrdr-anchor \"llm_interceptor/*\" all\n"
-                            "scrub-anchor \"com.apple/*\" all\n");
+            QStringLiteral("anchor \"llm_interceptor/*\" all\nscrub-anchor \"com.apple/*\" all\n");
         InstalledScopedSpawnAttachmentIo verifier(commands);
         QCOMPARE(verifier.verifyAttachmentReferences(), 0);
-        QCOMPARE(commands.calls.size(), 1);
-        const QStringList expectedListing = {QStringLiteral("-s"), QStringLiteral("rules")};
-        QCOMPARE(commands.calls.at(0).arguments, expectedListing);
+        // Both listings were queried, in the fixed order NAT then rules.
+        QCOMPARE(commands.calls.size(), 2);
+        const QStringList natArguments = {QStringLiteral("-s"), QStringLiteral("nat")};
+        const QStringList rulesArguments = {QStringLiteral("-s"), QStringLiteral("rules")};
+        QCOMPARE(commands.calls.at(0).arguments, natArguments);
+        QCOMPARE(commands.calls.at(1).arguments, rulesArguments);
 
-        // Missing the standalone `anchor` line: a `rdr-anchor` line never satisfies it.
-        commands.attachmentListing =
-            QStringLiteral("rdr-anchor \"llm_interceptor/*\" all\n");
-        QCOMPARE(InstalledScopedSpawnAttachmentIo(commands).verifyAttachmentReferences(), 1);
-        commands.attachmentListing = QStringLiteral();
-        QCOMPARE(InstalledScopedSpawnAttachmentIo(commands).verifyAttachmentReferences(), 1);
-        // Failed/unreadable listing is uncertain, never a success.
-        commands.attachmentListingFailed = true;
-        QCOMPARE(InstalledScopedSpawnAttachmentIo(commands).verifyAttachmentReferences(), -1);
+        // Either declaration missing from its own listing rejects as missing: the
+        // rdr-anchor-in-rules cross-presence never satisfies the check.
+        {
+            CorpusCommandIo anchorMissing;
+            anchorMissing.attachmentNatListing = commands.attachmentNatListing;
+            anchorMissing.attachmentListing = QStringLiteral("rdr-anchor \"llm_interceptor/*\" all\n");
+            QCOMPARE(InstalledScopedSpawnAttachmentIo(anchorMissing)
+                         .verifyAttachmentReferences(),
+                     1);
+        }
+        {
+            CorpusCommandIo rdrMissing;
+            rdrMissing.attachmentNatListing =
+                QStringLiteral("anchor \"llm_interceptor/*\" all\n"); // wrong ruleset content
+            rdrMissing.attachmentListing = commands.attachmentListing;
+            QCOMPARE(InstalledScopedSpawnAttachmentIo(rdrMissing).verifyAttachmentReferences(), 1);
+            // Short-circuit: the missing NAT declaration stops before the rules query.
+            QCOMPARE(rdrMissing.calls.size(), 1);
+            QCOMPARE(rdrMissing.calls.at(0).arguments, natArguments);
+        }
+        {
+            CorpusCommandIo emptyListings;
+            QCOMPARE(InstalledScopedSpawnAttachmentIo(emptyListings)
+                         .verifyAttachmentReferences(),
+                     1);
+        }
+        // A failed/unreadable listing is uncertain, never a success — in either ruleset, and
+        // the NAT failure short-circuits before the rules query runs.
+        {
+            CorpusCommandIo rulesFailed;
+            rulesFailed.attachmentNatListing = commands.attachmentNatListing;
+            rulesFailed.attachmentListingFailed = true;
+            QCOMPARE(InstalledScopedSpawnAttachmentIo(rulesFailed)
+                         .verifyAttachmentReferences(),
+                     -1);
+            QCOMPARE(rulesFailed.calls.size(), 2);
+        }
+        {
+            CorpusCommandIo natFailed;
+            natFailed.attachmentNatFailed = true;
+            QCOMPARE(InstalledScopedSpawnAttachmentIo(natFailed).verifyAttachmentReferences(),
+                     -1);
+            QCOMPARE(natFailed.calls.size(), 1);
+        }
     }
 
     void stopRetryRestoresNeighborsOnlyAfterAVerifiedSend() {

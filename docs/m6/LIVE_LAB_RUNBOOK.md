@@ -28,7 +28,10 @@ PF must be ENABLED before Start: the attachment-reference check and every owned 
 Transparent interception requires the `llm_interceptor/*` references in the **main** ruleset. Without them, redirected traffic is IP-forwarded and never reaches the interceptor — Start now verifies both attachment declarations and rejects with `attachment_references_missing` (or `_uncertain` on an unreadable listing) before any mutation. (see [SCOPED_OPERATION_INTEGRATION.md](SCOPED_OPERATION_INTEGRATION.md))
 
 ```sh
-sudo /sbin/pfctl -s rules | grep -c llm_interceptor   # expect the merged references
+# PF keeps each declaration in its own ruleset: the NAT listing must carry the rdr-anchor
+# reference and the filter listing the anchor reference (Start verifies exactly this).
+sudo /sbin/pfctl -s nat   | grep 'rdr-anchor "llm_interceptor/\*"'
+sudo /sbin/pfctl -s rules | grep 'anchor "llm_interceptor/\*"'
 ```
 
 Merge with `pf_attachment_prepare`/merge tools (syntax-validated, non-persistent load), keeping a rollback backup of `/etc/pf.conf`. Deliberately keep the anchor references out of any persistent config until the persistent-load policy is decided.
@@ -43,6 +46,19 @@ Both peer entries must resolve on the session interface immediately before Start
 ```
 
 Cold or stale entries reject Start with `neighbor_identity_unavailable` by design; ping each peer first.
+
+## Required checksum precondition
+
+Default receive-checksum offload does not work for redirected frames on this Wi-Fi lab (verified NOT working November 28). Set it before every session, verify, and restore afterwards:
+
+```sh
+sudo sysctl -w net.link.generic.system.hwcksum_rx=0   # REQUIRED pre-session
+sudo sysctl net.link.generic.system.hwcksum_rx        # must print 0
+# after the session:
+sudo sysctl -w net.link.generic.system.hwcksum_rx=1
+```
+
+The setting also resets on reboot, so re-check it before each session.
 
 ## GUI transparent Start
 
@@ -71,7 +87,7 @@ GUI **Stop Transparent session** (Configuration page), then verify: client `ip n
 | `attachment_references_missing` / `_uncertain` | The main ruleset does not (verifiably) reference the `llm_interceptor/*` anchor family. Merge the attachment references first; an uncertain listing is never a success. |
 | `recovery_pending` | Journal obligations outstanding. A named token reconciles automatically on the next Start; an **unnamed** (`pf-token-uncertain`) record has no verifiable release: note it, `sudo /sbin/pfctl -X <token-if-known>`, then remove the journal record per the operator path and retry. |
 | `journal_unavailable` / `pf_reference_uncertain` | Historical fixed defects (fd lifetime, stderr-mode pfctl parsing); on the current build re-run and capture the helper log. If it recurs, preserve the journal and `llm_interceptor.scoped-uncertain` preview line before any manual action. |
-| `hwcksum` receive errors on the client | Set `sudo sysctl net.link.generic.system.hwcksum_rx=0` (lab fallback used November 18); restore to `1` afterwards. Default-checksum operation is unverified. |
+| `hwcksum_rx` not set to 0 | REQUIRED pre-session step (not a fallback): `sudo sysctl -w net.link.generic.system.hwcksum_rx=0`, verified by `sudo sysctl net.link.generic.system.hwcksum_rx` printing `0`. A November 28 trial proved default checksum (`1`) does not work on this Wi-Fi lab — redirected frames do not reach the stack. Restore to `1` after the session (`sudo sysctl -w net.link.generic.system.hwcksum_rx=1`); the setting also resets on reboot. |
 | Helper wedges at 100% CPU | A historical fixed defect (stdio-drain spin). If it recurs, capture the phase log tail, SIGKILL, release the token (`pfctl -X`), reconcile via the journal, and report. |
 
 ## Manual recovery order (teardown with journal first)

@@ -1,4 +1,4 @@
-# llm_interceptor — Development Plan
+The run used `net.link.generic.system.hwcksum_rx=0`. A November 28 default-checksum trial on this Wi-Fi lab verified that `hwcksum_rx=1` does NOT work — redirected frames do not reach the stack — so `hwcksum_rx=0` is a REQUIRED session precondition, not a fallback. pfctl routes notices/status to stderr on this macOS build; parsers were taught the ground-truth shapes. The failure matrix and performance vs targets remain open. |# llm_interceptor — Development Plan
 
 M0–M5 met their offline acceptance criteria. Explicit HTTP proxying was verified from a second device. One manually staged transparent trial succeeded under a temporary checksum setting. M6 remains open for automated activation, installed-helper verification, and recovery.
 

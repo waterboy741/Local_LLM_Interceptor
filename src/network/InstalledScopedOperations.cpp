@@ -724,32 +724,44 @@ InstalledScopedSpawnAttachmentIo::InstalledScopedSpawnAttachmentIo(
     : commands_(commands) {}
 
 int InstalledScopedSpawnAttachmentIo::verifyAttachmentReferences() {
-    const auto mainRules =
-        commands_.run(std::string(pfctlPath), {"-s", "rules"}, nullptr, commandTimeoutMs,
-                      InstalledScopedOperations::maximumOutputBytes);
-    if (!commandCompleted(mainRules))
-        return -1; // uncertain: never a success
-    // Line-based classification of the exact merged declarations on the combined-stream view: a
-    // standalone `anchor` line must not be satisfied by a `rdr-anchor` line, so the check is
-    // per-line prefix, not a substring of the whole listing.
-    bool rdrAnchor = false, anchor = false;
-    const std::string combined = combinedOutput(mainRules);
-    const std::string literal = "\"llm_interceptor/*\"";
-    std::size_t position = 0;
-    while (position < combined.size()) {
-        std::size_t end = combined.find('\n', position);
-        if (end == std::string::npos)
-            end = combined.size();
-        const std::string lowered = toLower(trim(combined.substr(position, end - position)));
-        position = end + 1;
-        if (!rdrAnchor && lowered.rfind("rdr-anchor", 0) == 0 &&
-            lowered.find(literal) != std::string::npos)
-            rdrAnchor = true;
-        else if (!anchor && lowered.rfind("anchor", 0) == 0 &&
-                 lowered.find(literal) != std::string::npos)
-            anchor = true;
-    }
-    return (rdrAnchor && anchor) ? 0 : 1;
+    // PF keeps each declaration in its own ruleset: `rdr-anchor` lives in the NAT ruleset
+    // (`pfctl -s nat`) and the filter `anchor` in `pfctl -s rules` (live-verified November 28:
+    // the merged candidate shows only the filter anchor in `-s rules`). Each listing is
+    // classified for exactly its declaration on the combined-stream view; a failed listing is
+    // uncertain (never a success), a missing declaration in its listing is missing.
+    const auto classify = [this](const std::vector<std::string> &arguments,
+                                 const char *prefix) -> int {
+        const auto listing =
+            commands_.run(std::string(pfctlPath), arguments, nullptr, commandTimeoutMs,
+                          InstalledScopedOperations::maximumOutputBytes);
+        if (!commandCompleted(listing))
+            return -1; // uncertain: never a success
+        const std::string combined = combinedOutput(listing);
+        const std::string literal = "\"llm_interceptor/*\"";
+        std::size_t position = 0;
+        while (position < combined.size()) {
+            std::size_t end = combined.find('\n', position);
+            if (end == std::string::npos)
+                end = combined.size();
+            const std::string lowered = toLower(trim(combined.substr(position, end - position)));
+            position = end + 1;
+            // Per-line prefix: an `anchor` line is never satisfied by an `rdr-anchor` line.
+            if (lowered.rfind(prefix, 0) == 0 && lowered.find(literal) != std::string::npos)
+                return 1; // declaration found in its listing
+        }
+        return 0; // declaration absent from its listing
+    };
+    const int nat = classify({"-s", "nat"}, "rdr-anchor");
+    if (nat < 0)
+        return -1;
+    if (nat == 0)
+        return 1;
+    const int rules = classify({"-s", "rules"}, "anchor");
+    if (rules < 0)
+        return -1;
+    if (rules == 0)
+        return 1;
+    return 0;
 }
 
 InstalledScopedOperations::InstalledScopedOperations(InstalledScopedCommandIo &commands,

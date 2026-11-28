@@ -47,7 +47,7 @@ Cold or stale entries reject Start with `neighbor_identity_unavailable` by desig
 ## GUI transparent Start
 
 1. Configuration tab: prepare an interface configuration (physical interface, client, upstream, ports).
-2. On the same Configuration page (below the helper status row), **Start Transparent session**. Expect the state to pass `start` → `active`. A bounded reject reason names the failing boundary; the helper log carries one `llm_interceptor.scoped-phase … duration_ms=` line per phase on Start and Stop.
+2. At the bottom of the same Configuration page, **Start Transparent session**. Expect the state to pass `start` → `active`. A bounded reject reason names the failing boundary; the helper log carries one `llm_interceptor.scoped-phase … duration_ms=` line per phase on Start and Stop.
 3. Client/OpenCode sends to the **unchanged** Ollama URL; the request must appear in GUI **Requests**; manual modification delivers the edited payload to the client.
 
 ## Capture checklist (during the active session)

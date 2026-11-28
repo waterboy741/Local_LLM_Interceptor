@@ -103,6 +103,19 @@ bool peerIsHostOnSubnet(const QHostAddress &peer, const QHostAddress &local, int
     return peerValue != network && peerValue != broadcast;
 }
 
+// Same conservative classful-style heuristic as SessionConfig::validate: a peer that is its
+// network's all-hosts (…0) or all-broadcast (…255) address is not a usable unicast peer. The
+// preflight keeps the subnet-specific verdict for this case (no_common_subnet) rather than the
+// generic invalid-config one, so the operator keeps the documented, more actionable guidance.
+bool classfulNetworkOrBroadcastPeer(const QString &address) {
+    const auto parts = address.split('.');
+    if (parts.size() != 4)
+        return false;
+    bool ok = false;
+    const int last = parts.at(3).toInt(&ok);
+    return ok && (last == 0 || last == 255);
+}
+
 QString tcpCode(TcpProbeResult result) {
     switch (result) {
     case TcpProbeResult::Reachable:
@@ -163,6 +176,13 @@ LabPreflightResult LabPreflight::run(const SessionConfig &config, LabProbe &prob
         return result;
     }
     if (!result.validationErrors.isEmpty()) {
+        if (classfulNetworkOrBroadcastPeer(config.clientIp) ||
+            classfulNetworkOrBroadcastPeer(config.serverIp)) {
+            // Subnet-specific guidance for network/broadcast peers, preserved from the
+            // documented classification; validationErrors still carries the exact reasons.
+            result.statusCode = "no_common_subnet";
+            return result;
+        }
         result.statusCode = "invalid_config";
         return result;
     }

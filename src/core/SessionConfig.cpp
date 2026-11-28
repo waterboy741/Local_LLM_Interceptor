@@ -7,7 +7,7 @@ bool validPeer(const QString &value, bool allowLoopback = false) {
     const auto parts = value.split('.');
     if (parts.size() != 4)
         return false;
-    int first = -1;
+    int first = -1, last = -1;
     for (int i = 0; i < 4; ++i) {
         const auto &part = parts[i];
         if (part.isEmpty() || part.size() > 3 || (part.size() > 1 && part.startsWith('0')))
@@ -21,8 +21,13 @@ bool validPeer(const QString &value, bool allowLoopback = false) {
             return false;
         if (i == 0)
             first = octet;
+        if (i == 3)
+            last = octet;
     }
-    return first > 0 && (first != 127 || allowLoopback) && first < 224;
+    // Conservative classful-style heuristic for the lab scope: a usable unicast peer is never
+    // the all-hosts (…0) or all-broadcast (…255) host part of its classful network. Subnet-
+    // precise unicast/broadcast classification is out of scope and stays rejected here.
+    return first > 0 && last > 0 && last < 255 && (first != 127 || allowLoopback) && first < 224;
 }
 } // namespace
 QStringList SessionConfig::validate() const {

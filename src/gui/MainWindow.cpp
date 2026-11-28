@@ -245,8 +245,9 @@ MainWindow::MainWindow(SessionController *controller,
     interface_->setObjectName("interfaceInput");
     client_ = new QLineEdit(QStringLiteral("192.168.1.0"), panel);
     client_->setObjectName("clientIpInput");
-    // Visible template values: validation rejects these placeholders until the operator enters
-    // real unicast host addresses — intended, and the unicast rules stay untouched.
+    // Visible template values: peer validation rejects these placeholders until the operator
+    // enters a usable unicast host — last octet 0 (network) and 255 (broadcast) are refused by
+    // the conservative classful-style heuristic, so 192.168.1.0 fails until edited.
     server_ = new QLineEdit(QStringLiteral("192.168.1.0"), panel);
     server_->setObjectName("serverIpInput");
     port_ = new QSpinBox(panel);
@@ -306,8 +307,9 @@ MainWindow::MainWindow(SessionController *controller,
     status_->setObjectName("sessionStatus");
     layout->addWidget(status_);
     connect(stop, &QPushButton::clicked, this, [this] {
-        // Clearing the session releases the transparent session (helper stop first, then the
-        // local listener and controller state).
+        // Clearing releases both sides: the helper Stop request is dispatched asynchronously
+        // (off the GUI thread — its bounded retry and the helper watchdog cover a missed stop)
+        // while the local listener and controller state are released immediately here.
         if (!transparentSessionId_.isEmpty())
             beginStopTransparentSession(false);
         controller_->stop();
@@ -911,7 +913,7 @@ MainWindow::MainWindow(SessionController *controller,
                                       : "Configuration prepared — no network changes");
             });
     // Transparent session controls live on the Configuration page (config fields → Prepare /
-    // Clear → helper status → session controls): transparent mode is the product surface.
+    // Clear → session controls): transparent mode is the product surface.
     transparentSessionStart_ = new QPushButton("Start Transparent session", configPage);
     transparentSessionStart_->setObjectName("startTransparentButton");
     transparentSessionStart_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);

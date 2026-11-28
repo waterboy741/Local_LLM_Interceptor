@@ -49,7 +49,7 @@ bool appendValue(QTreeWidget *tree, const QString &key, const QJsonValue &value,
             key.isEmpty() ? scalarText(value) : key + QStringLiteral(": ") + scalarText(value);
         createItem(tree, parent, text);
         --*nodeBudget;
-        return *nodeBudget > 0;
+        return true; // the pre-check alone guards the budget: node 1001 aborts, 1000 renders
     }
     const int childCount = isObject ? value.toObject().size() : value.toArray().size();
     const QString label = key.isEmpty()
@@ -75,7 +75,7 @@ bool appendValue(QTreeWidget *tree, const QString &key, const QJsonValue &value,
                 return false;
         }
     }
-    return *nodeBudget > 0;
+    return true; // the pre-check alone guards the budget: node 1001 aborts, 1000 renders
 }
 
 } // namespace
@@ -110,6 +110,9 @@ void JsonTreeViewWidget::setJsonText(const QString &text) {
         return;
     renderedText_ = text;
     tree_->clear();
+    // The default expansion (first two levels) is the truthful post-render state, so the
+    // toggle label restarts at "Expand all" instead of desyncing from a previous document.
+    expandToggle_->setText(QStringLiteral("Expand all"));
     const QByteArray raw = text.toUtf8();
     bool rendered = false;
     if (raw.size() <= maximumSourceBytes) {

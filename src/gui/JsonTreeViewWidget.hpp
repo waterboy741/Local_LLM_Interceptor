@@ -12,9 +12,10 @@ namespace interceptor {
 // become expandable parent nodes; scalars become leaves rendered with the same compact
 // serialization quoting/escaping as the previous indented-text view. The existing display
 // limits map to tree bounds: source over 64 KiB, nesting over depth 32, invalid JSON, or more
-// than 1000 nodes falls back to the raw-text view with unchanged bytes instead of a tree. The
-// first two levels default to expanded; deeper levels start collapsed, with one
-// expand/collapse-all control. Display only: nothing here alters forwarded or retained bytes.
+// than 1000 nodes (node 1001 aborts the render; exactly 1000 renders) falls back to the raw-text
+// view with unchanged bytes instead of a tree. The first two levels default to expanded; deeper
+// levels start collapsed, with one expand/collapse-all control. Display only: nothing here alters
+// forwarded or retained bytes.
 class JsonTreeViewWidget final : public QWidget {
   public:
     // `viewerObjectName` is placed on the tree itself so the replaced read-only detail views

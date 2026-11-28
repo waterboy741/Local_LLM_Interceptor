@@ -422,3 +422,26 @@ set_tests_properties(m6_transparent_session_gui PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
     TIMEOUT 60
 )
+
+qt_add_executable(m6_transparent_session_flow_tests M6TransparentSessionFlowTests.cpp)
+target_link_libraries(m6_transparent_session_flow_tests PRIVATE
+    interceptor_gui Qt6::Test Qt6::Network)
+add_test(NAME m6_transparent_session_flow COMMAND m6_transparent_session_flow_tests)
+set_tests_properties(m6_transparent_session_flow PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    TIMEOUT 90
+)
+
+qt_add_executable(m6_helper_watchdog_injection_tests M6HelperWatchdogInjectionTests.cpp)
+target_link_libraries(m6_helper_watchdog_injection_tests PRIVATE
+    interceptor_network Qt6::Test)
+add_test(NAME m6_helper_watchdog_injection
+    COMMAND m6_helper_watchdog_injection_tests)
+set_tests_properties(m6_helper_watchdog_injection PROPERTIES TIMEOUT 30)
+
+qt_add_executable(m6_installed_scoped_teardown_tests M6InstalledScopedTeardownTests.cpp)
+target_link_libraries(m6_installed_scoped_teardown_tests PRIVATE
+    interceptor_read_only_xpc Qt6::Test Qt6::Network)
+add_test(NAME m6_installed_scoped_teardown
+    COMMAND m6_installed_scoped_teardown_tests)
+set_tests_properties(m6_installed_scoped_teardown PROPERTIES TIMEOUT 60)

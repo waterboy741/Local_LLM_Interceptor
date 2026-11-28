@@ -188,6 +188,25 @@ QString describeSessionClientStatus(XpcSessionControlClientStatus status) {
     }
     return "unknown failure";
 }
+
+// Default transparent-session request seam: the real pinned-helper client, so the injectable
+// constructor keeps byte-identical default behavior.
+TransparentSessionRequests defaultTransparentRequests() {
+    TransparentSessionRequests requests;
+    requests.start = [](const XpcSessionControlClientTuple &tuple, const QByteArray &probeSecret,
+                        const QByteArray &helperRequirement) {
+        return XpcSessionControlClient::start(tuple, probeSecret, helperRequirement);
+    };
+    requests.heartbeat = [](const QString &sessionId, const QByteArray &capability,
+                            const QByteArray &helperRequirement) {
+        return XpcSessionControlClient::heartbeat(sessionId, capability, helperRequirement);
+    };
+    requests.stop = [](const QString &sessionId, const QByteArray &capability,
+                       const QByteArray &helperRequirement, int timeoutMs) {
+        return XpcSessionControlClient::stop(sessionId, capability, helperRequirement, timeoutMs);
+    };
+    return requests;
+}
 } // namespace
 
 MainWindow::MainWindow(SessionController *controller, QWidget *parent)
@@ -203,7 +222,14 @@ MainWindow::MainWindow(SessionController *controller, QWidget *parent)
 MainWindow::MainWindow(SessionController *controller,
                        std::function<XpcReadOnlyClientResult()> helperStatusRequest,
                        QWidget *parent)
-    : QMainWindow(parent), controller_(controller) {
+    : MainWindow(controller, std::move(helperStatusRequest), defaultTransparentRequests(), parent) {
+}
+
+MainWindow::MainWindow(SessionController *controller,
+                       std::function<XpcReadOnlyClientResult()> helperStatusRequest,
+                       TransparentSessionRequests sessionRequests, QWidget *parent)
+    : QMainWindow(parent), controller_(controller),
+      transparentRequests_(std::move(sessionRequests)) {
     Q_ASSERT(controller_);
     setWindowTitle("llm_interceptor");
     auto *panel = new QWidget(this);
@@ -1047,10 +1073,11 @@ MainWindow::MainWindow(SessionController *controller,
                         finishTransparentSession();
                     }
                 });
-        watcher->setFuture(QtConcurrent::run(
-            [sessionId, capability, requirement = loadHelperIdentity().requirement] {
-                return XpcSessionControlClient::heartbeat(sessionId, capability, requirement);
-            }));
+        watcher->setFuture(QtConcurrent::run([sessionId, capability,
+                                              requirement = loadHelperIdentity().requirement,
+                                              request = transparentRequests_.heartbeat] {
+            return request(sessionId, capability, requirement);
+        }));
     });
     connect(transparentSessionStart_, &QPushButton::clicked, this,
             [this] { beginStartTransparentSession(); });
@@ -1174,10 +1201,9 @@ void MainWindow::beginStartTransparentSession() {
                 transparentSessionStatus_->setText(message);
                 finishTransparentSession();
             });
-    watcher->setFuture(
-        QtConcurrent::run([tuple, secret = *secret, requirement = identity.requirement] {
-            return XpcSessionControlClient::start(tuple, secret, requirement);
-        }));
+    watcher->setFuture(QtConcurrent::run(
+        [tuple, secret = *secret, requirement = identity.requirement,
+         request = transparentRequests_.start] { return request(tuple, secret, requirement); }));
 }
 
 void MainWindow::beginStopTransparentSession(bool blocking) {
@@ -1192,7 +1218,7 @@ void MainWindow::beginStopTransparentSession(bool blocking) {
     if (blocking) {
         ++transparentRequestGeneration_;
         const auto result =
-            XpcSessionControlClient::stop(sessionId, capability, identity.requirement, 5000);
+            transparentRequests_.stop(sessionId, capability, identity.requirement, 5000);
         handleStopReply(result);
         return;
     }
@@ -1205,10 +1231,11 @@ void MainWindow::beginStopTransparentSession(bool blocking) {
                     return;
                 handleStopReply(watcher->result());
             });
-    watcher->setFuture(
-        QtConcurrent::run([sessionId, capability, requirement = identity.requirement] {
-            return XpcSessionControlClient::stop(sessionId, capability, requirement);
-        }));
+    watcher->setFuture(QtConcurrent::run([sessionId, capability, requirement = identity.requirement,
+                                          request = transparentRequests_.stop] {
+        return request(sessionId, capability, requirement,
+                       XpcSessionControlClient::defaultTimeoutMs);
+    }));
 }
 
 void MainWindow::handleStopReply(const XpcSessionControlClientResult &result) {

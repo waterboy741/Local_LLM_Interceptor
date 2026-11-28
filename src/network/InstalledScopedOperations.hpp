@@ -82,6 +82,31 @@ class InstalledScopedSysctlSettingIo final : public InstalledScopedSettingIo {
     bool write(const std::string &name, int value) override;
 };
 
+// Start-time attachment verification seam (live-found correctness gap): the main ruleset must
+// declare both `llm_interceptor/*` anchor-family references, or redirected traffic is
+// IP-forwarded without ever reaching the interceptor — an untruthful success. The installed
+// construction always provides the spawn-backed implementation; a construction without this seam
+// (the offline fixture) keeps the pre-check behavior and the gap stays open for that caller,
+// recorded in SCOPED_OPERATION_INTEGRATION.md.
+class InstalledScopedAttachmentIo {
+  public:
+    virtual ~InstalledScopedAttachmentIo() = default;
+    // 0 = both declarations verified present; 1 = one or both absent; -1 = uncertain
+    // (failed or unreadable listing — never a success).
+    virtual int verifyAttachmentReferences() = 0;
+};
+
+// Default spawn-backed verifier: one bounded `pfctl -s rules` through the injected command seam,
+// classified on the combined-stream view with fail-closed bounds.
+class InstalledScopedSpawnAttachmentIo final : public InstalledScopedAttachmentIo {
+  public:
+    explicit InstalledScopedSpawnAttachmentIo(InstalledScopedCommandIo &commands);
+    int verifyAttachmentReferences() override;
+
+  private:
+    InstalledScopedCommandIo &commands_;
+};
+
 // Durable cleanup-obligation journal for the installed scoped session. One file inside the
 // trusted root-owned directory (openat, mode 0600, no symlink). Records are single lines,
 // appended and fsynced; a non-empty file at start means unresolved obligations exist and a new
@@ -140,10 +165,14 @@ class InstalledScopedOperations final : public InstalledSessionControlBackend {
     static constexpr std::size_t maximumOutputBytes = 64 * 1024;
 
     // borrowed seams and state-directory descriptor; the descriptor stays owned by the caller.
+    // The attachment verifier is optional: the installed construction always passes the
+    // spawn-backed one; without it no attachment verification happens (fixture compatibility,
+    // recorded in SCOPED_OPERATION_INTEGRATION.md).
     InstalledScopedOperations(InstalledScopedCommandIo &commands, InstalledScopedArpIo &arp,
                               InstalledScopedSettingIo &settings, int trustedDirectoryFd,
                               int refreshIntervalMs = defaultRefreshIntervalMs,
-                              std::function<std::string()> anchorIdFactory = {});
+                              std::function<std::string()> anchorIdFactory = {},
+                              InstalledScopedAttachmentIo *attachment = nullptr);
     ~InstalledScopedOperations() override;
 
     InstalledScopedOperations(const InstalledScopedOperations &) = delete;
@@ -182,6 +211,7 @@ class InstalledScopedOperations final : public InstalledSessionControlBackend {
     InstalledScopedCommandIo &commands_;
     InstalledScopedArpIo &arp_;
     InstalledScopedSettingIo &settings_;
+    InstalledScopedAttachmentIo *attachment_ = nullptr;
     int refreshIntervalMs_;
     const std::function<std::string()> anchorIdFactory_;
     InstalledScopedJournal journal_;

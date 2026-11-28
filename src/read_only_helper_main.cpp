@@ -86,8 +86,10 @@ int main(int argc, char *argv[]) {
     static interceptor::InstalledScopedSpawnCommandIo scopedCommands;
     static interceptor::InstalledScopedBpfArpIo scopedArp;
     static interceptor::InstalledScopedSysctlSettingIo scopedSettings;
-    static interceptor::InstalledScopedOperations scopedBackend(scopedCommands, scopedArp,
-                                                                scopedSettings, fd);
+    static interceptor::InstalledScopedSpawnAttachmentIo scopedAttachment(scopedCommands);
+    static interceptor::InstalledScopedOperations scopedBackend(
+        scopedCommands, scopedArp, scopedSettings, fd,
+        interceptor::InstalledScopedOperations::defaultRefreshIntervalMs, {}, &scopedAttachment);
     ::close(fd);
     static interceptor::InstalledSessionControlCore core(scopedBackend, monotonicNowMs);
     static interceptor::XpcSessionControlServiceAdapter adapter(gate, core);

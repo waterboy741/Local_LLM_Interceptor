@@ -157,11 +157,10 @@ std::unique_ptr<LeasedHelperHost> LeasedHelperHost::create(
     return std::unique_ptr<LeasedHelperHost>(new LeasedHelperHost(std::move(state)));
 }
 
-std::unique_ptr<LeasedHelperHost>
-LeasedHelperHost::createFromBootstrap(int trustedDirectoryFd, TrustedBootstrapHandoff bootstrap,
-                                      const VerifiedPeer &bootstrapPeer,
-                                      const BootstrapOperationsFactory &operationsFactory,
-                                      MonotonicClock monotonicClock, QString *error) {
+std::unique_ptr<LeasedHelperHost> LeasedHelperHost::createFromBootstrap(
+    int trustedDirectoryFd, TrustedBootstrapHandoff bootstrap, const VerifiedPeer &bootstrapPeer,
+    const BootstrapOperationsFactory &operationsFactory, MonotonicClock monotonicClock,
+    QString *error, WatchdogTimerFactory watchdogTimerFactory) {
     const auto fail = [error](const QString &reason) -> std::unique_ptr<LeasedHelperHost> {
         if (error)
             *error = reason;
@@ -210,7 +209,10 @@ LeasedHelperHost::createFromBootstrap(int trustedDirectoryFd, TrustedBootstrapHa
         state->dispatcher = std::make_unique<HelperDispatcher>(
             *state->operations, state->permittedSnapshot, state->trustedPeer,
             std::move(dispatcherCapability), nullptr, std::move(monotonicClock));
-        state->watchdog = std::make_unique<HelperWatchdog>(*state->dispatcher);
+        state->watchdog =
+            watchdogTimerFactory
+                ? std::make_unique<HelperWatchdog>(*state->dispatcher, watchdogTimerFactory())
+                : std::make_unique<HelperWatchdog>(*state->dispatcher);
     } catch (...) {
         wipe(dispatcherCapability);
         wipe(clientCapability);

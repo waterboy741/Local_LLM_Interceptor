@@ -23,7 +23,7 @@ Expectation: on-demand launch pulls no visible output; the GUI's **Check helper 
 
 ## PF attachment references (required)
 
-Transparent interception requires the `llm_interceptor/*` references in the **main** ruleset. Without them, redirected traffic is IP-forwarded and never reaches the interceptor — the helper does not yet verify attachment references before Start (open hardening item; see [SCOPED_OPERATION_INTEGRATION.md](SCOPED_OPERATION_INTEGRATION.md)).
+Transparent interception requires the `llm_interceptor/*` references in the **main** ruleset. Without them, redirected traffic is IP-forwarded and never reaches the interceptor — Start now verifies both attachment declarations and rejects with `attachment_references_missing` (or `_uncertain` on an unreadable listing) before any mutation. (see [SCOPED_OPERATION_INTEGRATION.md](SCOPED_OPERATION_INTEGRATION.md))
 
 ```sh
 sudo /sbin/pfctl -s rules | grep -c llm_interceptor   # expect the merged references
@@ -66,6 +66,7 @@ GUI **Stop**, then verify: client `ip neigh` shows the original server MAC resto
 | Symptom | Meaning / action |
 | --- | --- |
 | `neighbor_identity_unavailable` | Peer neighbor rows cold/stale. Warm them and retry; fail-closed by design. |
+| `attachment_references_missing` / `_uncertain` | The main ruleset does not (verifiably) reference the `llm_interceptor/*` anchor family. Merge the attachment references first; an uncertain listing is never a success. |
 | `recovery_pending` | Journal obligations outstanding. A named token reconciles automatically on the next Start; an **unnamed** (`pf-token-uncertain`) record has no verifiable release: note it, `sudo /sbin/pfctl -X <token-if-known>`, then remove the journal record per the operator path and retry. |
 | `journal_unavailable` / `pf_reference_uncertain` | Historical fixed defects (fd lifetime, stderr-mode pfctl parsing); on the current build re-run and capture the helper log. If it recurs, preserve the journal and `llm_interceptor.scoped-uncertain` preview line before any manual action. |
 | `hwcksum` receive errors on the client | Set `sudo sysctl net.link.generic.system.hwcksum_rx=0` (lab fallback used November 18); restore to `1` afterwards. Default-checksum operation is unverified. |

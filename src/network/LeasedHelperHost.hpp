@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HelperDispatcher.hpp"
+#include "HelperWatchdog.hpp"
 #include "HostSessionLease.hpp"
 #include "PfAnchorRecoverySystemOperations.hpp"
 #include "TrustedBootstrapHandoff.hpp"
@@ -47,6 +48,9 @@ class LeasedHelperHost final {
         std::function<std::unique_ptr<PfAnchorRecoverySystemOperations>(
             const HostSessionLease &, const SessionSnapshot &, const QByteArray &)>;
     using MonotonicClock = HelperDispatcher::MonotonicClock;
+    // Injectable watchdog timer seam (deterministic test driving only). Default (empty) keeps the
+    // real QTimer behavior with the dispatcher-owned interval; semantics are unchanged.
+    using WatchdogTimerFactory = std::function<std::unique_ptr<HelperWatchdogTimer>()>;
 
     static std::unique_ptr<LeasedHelperHost>
     create(int trustedDirectoryFd, const SessionConfig &config, const NetworkFacts &facts,
@@ -66,7 +70,8 @@ class LeasedHelperHost final {
     createFromBootstrap(int trustedDirectoryFd, TrustedBootstrapHandoff bootstrap,
                         const VerifiedPeer &bootstrapPeer,
                         const BootstrapOperationsFactory &operationsFactory,
-                        MonotonicClock monotonicClock, QString *error = nullptr);
+                        MonotonicClock monotonicClock, QString *error = nullptr,
+                        WatchdogTimerFactory watchdogTimerFactory = {});
 
     LeasedHelperHost(const LeasedHelperHost &) = delete;
     LeasedHelperHost &operator=(const LeasedHelperHost &) = delete;

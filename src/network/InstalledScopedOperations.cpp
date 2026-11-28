@@ -709,12 +709,47 @@ void InstalledScopedJournal::close() {
     records_.clear();
 }
 
+InstalledScopedSpawnAttachmentIo::InstalledScopedSpawnAttachmentIo(
+    InstalledScopedCommandIo &commands)
+    : commands_(commands) {}
+
+int InstalledScopedSpawnAttachmentIo::verifyAttachmentReferences() {
+    const auto mainRules =
+        commands_.run(std::string(pfctlPath), {"-s", "rules"}, nullptr, commandTimeoutMs,
+                      InstalledScopedOperations::maximumOutputBytes);
+    if (!commandCompleted(mainRules))
+        return -1; // uncertain: never a success
+    // Line-based classification of the exact merged declarations on the combined-stream view: a
+    // standalone `anchor` line must not be satisfied by a `rdr-anchor` line, so the check is
+    // per-line prefix, not a substring of the whole listing.
+    bool rdrAnchor = false, anchor = false;
+    const std::string combined = combinedOutput(mainRules);
+    const std::string literal = "\"llm_interceptor/*\"";
+    std::size_t position = 0;
+    while (position < combined.size()) {
+        std::size_t end = combined.find('\n', position);
+        if (end == std::string::npos)
+            end = combined.size();
+        const std::string lowered = toLower(trim(combined.substr(position, end - position)));
+        position = end + 1;
+        if (!rdrAnchor && lowered.rfind("rdr-anchor", 0) == 0 &&
+            lowered.find(literal) != std::string::npos)
+            rdrAnchor = true;
+        else if (!anchor && lowered.rfind("anchor", 0) == 0 &&
+                 lowered.find(literal) != std::string::npos)
+            anchor = true;
+    }
+    return (rdrAnchor && anchor) ? 0 : 1;
+}
+
 InstalledScopedOperations::InstalledScopedOperations(InstalledScopedCommandIo &commands,
                                                      InstalledScopedArpIo &arp,
                                                      InstalledScopedSettingIo &settings,
                                                      int trustedDirectoryFd, int refreshIntervalMs,
-                                                     std::function<std::string()> anchorIdFactory)
-    : commands_(commands), arp_(arp), settings_(settings), refreshIntervalMs_(refreshIntervalMs),
+                                                     std::function<std::string()> anchorIdFactory,
+                                                     InstalledScopedAttachmentIo *attachment)
+    : commands_(commands), arp_(arp), settings_(settings), attachment_(attachment),
+      refreshIntervalMs_(refreshIntervalMs),
       anchorIdFactory_(anchorIdFactory ? std::move(anchorIdFactory) : [] {
           unsigned char identifier[8];
           static const char digits[] = "0123456789abcdef";
@@ -859,6 +894,26 @@ bool InstalledScopedOperations::startOnQueue(const InstalledSessionTuple &tuple,
         }
     }
     logPhaseMs("neighbor_facts", monotonicMs() - neighborStartedMs);
+
+    // Start-time attachment verification (live-found correctness gap, seam-injected): the main
+    // ruleset must actually reference the llm_interceptor anchor family before any mutation —
+    // with the references absent, redirected traffic is IP-forwarded, never reaches the
+    // interceptor, and the GUI shows nothing while the client keeps working: an untruthful
+    // success. Checked BEFORE the enable token, so no teardown obligations exist when this
+    // rejects; the installed construction always provides the verifier.
+    if (attachment_) {
+        const std::int64_t attachmentStartedMs = monotonicMs();
+        const int verdict = attachment_->verifyAttachmentReferences();
+        logPhaseMs("attachment_reference_check", monotonicMs() - attachmentStartedMs);
+        if (verdict == 1) {
+            fail(error, "attachment_references_missing");
+            return false;
+        }
+        if (verdict != 0) {
+            fail(error, "attachment_references_uncertain");
+            return false;
+        }
+    }
 
     const std::int64_t settingsSnapshotStartedMs = monotonicMs();
     int forwarding = 0, sendRedirects = 0;

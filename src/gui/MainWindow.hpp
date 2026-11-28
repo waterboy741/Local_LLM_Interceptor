@@ -14,6 +14,25 @@ class QTextEdit;
 class QTimer;
 class QPushButton;
 namespace interceptor {
+
+// Injectable transparent-session request seam mirroring helperStatusRequest: each callable runs
+// off the GUI thread and defaults to the real pinned-helper XpcSessionControlClient. Tests
+// inject fakes through the three-callable constructor; default behavior is byte-identical.
+struct TransparentSessionRequests {
+    std::function<XpcSessionControlClientResult(const XpcSessionControlClientTuple &tuple,
+                                                const QByteArray &probeSecret,
+                                                const QByteArray &helperRequirement)>
+        start;
+    std::function<XpcSessionControlClientResult(const QString &sessionId,
+                                                const QByteArray &capability,
+                                                const QByteArray &helperRequirement)>
+        heartbeat;
+    std::function<XpcSessionControlClientResult(const QString &sessionId,
+                                                const QByteArray &capability,
+                                                const QByteArray &helperRequirement, int timeoutMs)>
+        stop;
+};
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
   public:
@@ -21,6 +40,9 @@ class MainWindow : public QMainWindow {
     MainWindow(SessionController *controller,
                std::function<XpcReadOnlyClientResult()> helperStatusRequest,
                QWidget *parent = nullptr);
+    MainWindow(SessionController *controller,
+               std::function<XpcReadOnlyClientResult()> helperStatusRequest,
+               TransparentSessionRequests sessionRequests, QWidget *parent = nullptr);
 
   protected:
     void closeEvent(QCloseEvent *event) override;
@@ -34,6 +56,7 @@ class MainWindow : public QMainWindow {
     void finishTransparentSession();
 
     SessionController *controller_;
+    TransparentSessionRequests transparentRequests_;
     QComboBox *interface_;
     QLineEdit *client_, *server_, *paths_;
     QSpinBox *port_;

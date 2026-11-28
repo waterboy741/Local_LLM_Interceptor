@@ -75,8 +75,18 @@ bool PosixSpawnChildProcess::start(const std::string &program,
                 (void)::close(descriptor);
         }
     };
-    if (::pipe2(stdinPipe, O_CLOEXEC) != 0 || ::pipe2(stdoutPipe, O_CLOEXEC) != 0 ||
-        ::pipe2(stderrPipe, O_CLOEXEC) != 0) {
+    // Portable pipe() + explicit FD_CLOEXEC instead of pipe2(O_CLOEXEC): pipe2 is
+    // feature-macro-guarded on the CI runner's SDK and fails strict -std=c++20 compilation; the
+    // non-atomic flag set is safe here because the child is spawned with
+    // POSIX_SPAWN_CLOEXEC_DEFAULT and every parent-side close is explicit.
+    const auto openPipe = [](int descriptors[2]) -> bool {
+        if (::pipe(descriptors) != 0)
+            return false;
+        (void)::fcntl(descriptors[0], F_SETFD, FD_CLOEXEC);
+        (void)::fcntl(descriptors[1], F_SETFD, FD_CLOEXEC);
+        return true;
+    };
+    if (!openPipe(stdinPipe) || !openPipe(stdoutPipe) || !openPipe(stderrPipe)) {
         closePipes();
         spawnFailed_ = true;
         return false;
